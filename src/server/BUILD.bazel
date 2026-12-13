@@ -98,11 +98,11 @@ mozc_cc_library(
     copts = ["$(STACK_FRAME_UNLIMITED)"],  # mozc_server.cc
     deps = [
         "//base:init_mozc",
+        "//base:port",
         "//base:process_mutex",
         "//base:run_level",
         "//base:system_util",
         "//base:vlog",
-        "//config:stats_config_util",
         "//session:session_server",
         "@com_google_absl//absl/base:config",
         "@com_google_absl//absl/flags:flag",

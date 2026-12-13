@@ -109,6 +109,7 @@ mozc_cc_qt_library(
     ],
     deps = [
         ":encoding_util",
+        "//base:port",
         "//base:system_util",
         "//base:util",
         "//base:version",
@@ -148,7 +149,7 @@ mozc_cc_qt_library(
         "msime_user_dictionary_importer.h",
     ],
     deps = [
-        "//dictionary:user_dictionary_importer",
+        "//client/user_dictionary:user_dictionary_importer",
     ] + mozc_select(
         windows = [
             ":encoding_util",
@@ -168,15 +169,15 @@ mozc_cc_library(
         "setup_util.h",
     ],
     deps = [
-        "//dictionary:user_dictionary_storage",
+        "//client/user_dictionary:user_dictionary_storage",
         "//dictionary:user_dictionary_util",
     ] + mozc_select(
         windows = [
             "//win32/base:imm_util",
             "@com_google_absl//absl/log",
             ":msime_user_dictionary_importer",
+            "//client/user_dictionary:user_dictionary_importer",
             ":win_util",
-            "//dictionary:user_dictionary_importer",
         ],
     ),
 )
@@ -193,6 +194,7 @@ mozc_cc_qt_library(
         ":gui_base",
         "//base:file_stream",
         "//base:process_mutex",
+        "//base:system_util",
         "//base:util",
         "//base:version",
         "//ipc",
@@ -202,9 +204,49 @@ mozc_cc_qt_library(
     ] + mozc_select(
         windows = [
             ":win_util",
-            "//base:system_util",
             "//base/win32:wide_char",
             "@com_microsoft_wil//:wil",
+        ],
+    ),
+)
+
+mozc_cc_library(
+    name = "stats_config_util",
+    srcs = ["stats_config_util.cc"],
+    hdrs = ["stats_config_util.h"],
+    deps = [
+        "//base:port",
+    ] + mozc_select(
+        apple = [
+            "@com_google_absl//absl/strings",
+            "@com_google_absl//absl/synchronization",
+            "//base:file_util",
+            "//base:system_util",
+            "//base/mac:mac_util",
+        ],
+    ),
+)
+
+mozc_cc_test(
+    name = "stats_config_util_test",
+    size = "small",
+    srcs = ["stats_config_util_test.cc"],
+    deps = [
+        ":stats_config_util",
+        "//base:port",
+        "//testing:gunit_main",
+    ] + mozc_select(
+        macos = [
+            "@com_google_absl//absl/strings",
+            "//base:file_util",
+            "//base:system_util",
+            "//testing:mozctest",
+        ],
+        windows = [
+            "@com_google_absl//absl/base",
+            "@com_google_absl//absl/container:flat_hash_map",
+            "//base:bits",
+            "//base/win32:win_api_test_helper",
         ],
     ),
 )

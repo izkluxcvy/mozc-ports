@@ -38,7 +38,9 @@
 
 #include "absl/flags/declare.h"
 #include "absl/flags/flag.h"
+#include "absl/flags/reflection.h"
 #include "absl/log/check.h"
+#include "base/port.h"
 #include "composer/key_parser.h"
 #include "composer/table.h"
 #include "config/config_handler.h"
@@ -73,12 +75,12 @@ std::string GetComposition(const commands::Command& command) {
 }
 
 void InitSessionToPrecomposition(session::Session* session) {
-#ifdef _WIN32
-  // Session is created with direct mode on Windows
-  // Direct status
-  commands::Command command;
-  session->IMEOn(&command);
-#endif  // _WIN32
+  if constexpr (port::IsWindows()) {
+    // Session is created with direct mode on Windows
+    // Direct status
+    commands::Command command;
+    session->IMEOn(&command);
+  }
 }
 
 }  // namespace
@@ -86,7 +88,6 @@ void InitSessionToPrecomposition(session::Session* session) {
 class SessionRegressionTest : public testing::TestWithTempUserProfile {
  protected:
   void SetUp() override {
-    orig_use_history_rewriter_ = absl::GetFlag(FLAGS_use_history_rewriter);
     absl::SetFlag(&FLAGS_use_history_rewriter, true);
 
     // Note: engine must be created after setting all the flags, as it
@@ -109,8 +110,6 @@ class SessionRegressionTest : public testing::TestWithTempUserProfile {
     config::Config config;
     config::ConfigHandler::GetDefaultConfig(&config);
     config::ConfigHandler::SetConfig(config);
-
-    absl::SetFlag(&FLAGS_use_history_rewriter, orig_use_history_rewriter_);
   }
 
   bool SendKey(const std::string& key, commands::Command* command) {
@@ -165,7 +164,7 @@ class SessionRegressionTest : public testing::TestWithTempUserProfile {
   }
 
   const testing::MockDataManager data_manager_;
-  bool orig_use_history_rewriter_;
+  absl::FlagSaver flag_saver_;
   std::unique_ptr<SessionHandler> handler_;
   std::unique_ptr<session::Session> session_;
   config::Config config_;
@@ -221,13 +220,13 @@ TEST_F(SessionRegressionTest,
     EXPECT_FALSE(command.output().has_result());
 
     EXPECT_TRUE(SendKey("a", &command));
-#if __APPLE__
-    // The MacOS default short cut of F10 is DisplayAsHalfAlphanumeric.
-    // It does not start the conversion so output does not have any result.
-    EXPECT_FALSE(command.output().has_result());
-#else   // __APPLE__
-    EXPECT_TRUE(command.output().has_result());
-#endif  // __APPLE__
+    if constexpr (port::IsAppleBase()) {
+      // The MacOS default short cut of F10 is DisplayAsHalfAlphanumeric.
+      // It does not start the conversion so output does not have any result.
+      EXPECT_FALSE(command.output().has_result());
+    } else {
+      EXPECT_TRUE(command.output().has_result());
+    }
     EXPECT_EQ(command.output().status().mode(), commands::HIRAGANA);
     EXPECT_EQ(command.output().mode(), commands::HIRAGANA);  // obsolete
   }
@@ -597,6 +596,36 @@ TEST_F(SessionRegressionTest, DeleteCandidateFromHistory) {
     EXPECT_EQ(candidate.id(), target_id);
     EXPECT_EQ(candidate.value(), target_word);
   }
+}
+
+TEST_F(SessionRegressionTest,
+       CommitSegmentAfterSegmentFocusLeftOnMultiSegmentCandidate) {
+  commands::Request request;
+  request.mutable_decoder_experiment_params()
+      ->set_enable_multi_segment_candidate(true);
+  session_->SetRequest(request);
+
+  InitSessionToPrecomposition(session_.get());
+
+  commands::Command command;
+  InsertCharacterChars("1+1=", &command);
+
+  // Convert "1+1=" so CalculatorRewriter inserts "2" as a multi-segment
+  // candidate covering all conversion segments.
+  command.Clear();
+  ASSERT_TRUE(session_->Convert(&command));
+  ASSERT_EQ(GetComposition(command), "2");
+
+  // Move focus left (wrapping via SegmentFocusLast to the last underlying
+  // segment), then commit the first segment (e.g. ATOK Ctrl+N).
+  command.Clear();
+  ASSERT_TRUE(session_->SegmentFocusLeft(&command));
+
+  command.Clear();
+  ASSERT_TRUE(session_->CommitSegment(&command));
+  EXPECT_TRUE(command.output().has_result());
+  EXPECT_EQ(command.output().result().value(), "2");
+  EXPECT_FALSE(command.output().has_preedit());
 }
 
 }  // namespace mozc

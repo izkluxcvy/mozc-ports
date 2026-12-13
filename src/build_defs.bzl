@@ -49,6 +49,7 @@ load("@rules_cc//cc:cc_import.bzl", "cc_import")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
 load("@rules_cc//cc:objc_library.bzl", "objc_library")
+load("@rules_python//python:defs.bzl", "py_binary", "py_library")
 load("@windows_sdk//:windows_sdk_rules.bzl", "windows_resource")
 load(
     "//:config.bzl",
@@ -58,7 +59,7 @@ load(
     "MACOS_MIN_OS_VER",
 )
 load("//bazel:run_build_tool.bzl", "mozc_run_build_tool")
-load("//bazel:stubs.bzl", "pytype_strict_binary", "pytype_strict_library", "register_extension_info")
+load("//bazel:stubs.bzl", "register_extension_info")
 
 # Tags aliases for build filtering.
 MOZC_TAGS = struct(
@@ -260,17 +261,19 @@ def _append_if_absent(target_list, item):
         return target_list
     return target_list + [item]
 
-def _remove_if_present(target_list, item):
-    """Remove the given item if exists.
+def _set_feature(features, name, enabled):
+    """Explicitly enable or disable the given feature.
 
     Args:
-      target_list: a String list to be checked.
-      item: a String item that is to be made sure to not exist in the list.
+      features: a String list of features, where "-" prefix means disabling.
+      name: a String name of the feature without the "-" prefix.
+      enabled: True to enable the feature. False to disable it.
     Returns:
-      list: target_list itself or a new list, where the given item does not
-            exist.
+      list: a new list, where the given feature appears exactly once in the
+            specified state.
     """
-    return [x for x in target_list if x != item]
+    features = [x for x in features if x not in (name, "-" + name)]
+    return features + [name if enabled else "-" + name]
 
 def _win_executable_transition_impl(
         settings,
@@ -280,12 +283,10 @@ def _win_executable_transition_impl(
 
     features = _append_if_absent(features, "generate_pdb_file")
 
-    if attr.static_crt:
-        features = _remove_if_present(features, "dynamic_link_msvcrt")
-        features = _append_if_absent(features, "static_link_msvcrt")
-    else:
-        features = _remove_if_present(features, "static_link_msvcrt")
-        features = _append_if_absent(features, "dynamic_link_msvcrt")
+    # Removing a feature from the list does not disable it when the toolchain
+    # enables it by default. Explicitly enable one and disable the other.
+    features = _set_feature(features, "static_link_msvcrt", attr.static_crt)
+    features = _set_feature(features, "dynamic_link_msvcrt", not attr.static_crt)
 
     if attr.platform:
         platforms = [attr.platform]
@@ -583,7 +584,8 @@ register_extension_info(
 
 def mozc_py_library(name, srcs, srcs_version = "PY3", **kwargs):
     """py_library wrapper generating import-modified python scripts for iOS."""
-    pytype_strict_library(
+
+    py_library(
         name = name,
         srcs = srcs,
         srcs_version = srcs_version,
@@ -601,12 +603,13 @@ def mozc_py_binary(name, srcs, python_version = "PY3", srcs_version = "PY3", tes
     To use this rule, corresponding mozc_py_library needs to be defined to
     generate iOS sources.
     """
-    pytype_strict_binary(
+
+    _ignore = test_lib  # @unused
+    py_binary(
         name = name,
         srcs = srcs,
         python_version = python_version,
         srcs_version = srcs_version,
-        test_lib = test_lib,
         # This main specifier is required because, without it, py_binary expects
         # that the file name of source containing main() is name.py.
         main = srcs[0],
@@ -692,6 +695,7 @@ def mozc_objc_test(
         name,
         bundle_id = None,
         size = None,
+        timeout = "moderate",
         visibility = None,
         tags = [],
         **kwargs):
@@ -705,6 +709,8 @@ def mozc_objc_test(
       bundle_id: optional. Test bundle id for macos_unit_test. The default value is
           MACOS_BUNDLE_ID_PREFIX.package.name.CamelCasedName.
       size: optional. passed to macos_unit_test.
+      timeout: optional. passed to macos_unit_test. Defaults to "moderate" to
+          absorb xcodebuild startup overhead.
       visibility: optional. Visibility for the unit test target.
       tags: optional. Tags for both the library and unit test targets.
       **kwargs: other arguments passed to mozc_objc_library.
@@ -729,9 +735,10 @@ def mozc_objc_test(
         bundle_id = bundle_id or default_bundle_id,
         deps = [lib_name],
         size = size,
+        timeout = timeout,
         visibility = visibility,
         target_compatible_with = ["@platforms//os:macos"],
-        tags = MOZC_TAGS.MAC_ONLY + tags,
+        tags = MOZC_TAGS.MAC_ONLY + ["exclusive-if-local"] + tags,
     )
 
 register_extension_info(

@@ -48,7 +48,6 @@
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
-#include "base/strings/assign.h"
 #include "base/util.h"
 #include "base/vlog.h"
 #include "composer/composer.h"
@@ -83,6 +82,31 @@ size_t GetSegmentIndex(const Segments* segments, size_t segment_index) {
     return kErrorIndex;
   }
   return result;
+}
+
+// Consolidates a multi-segment candidate (span > 1) at `raw_segment_index` into
+// a single segment by updating the segment key to the candidate's full reading,
+// erasing covered trailing segments, and decrementing `converted_segment_count`
+// accordingly.
+void MergeMultiSegmentCandidate(Segments* segments, size_t raw_segment_index,
+                                bool force_update_key = false) {
+  Segment* seg = segments->mutable_segment(raw_segment_index);
+  if (seg->candidates_size() == 0) {
+    return;
+  }
+  Candidate* top_cand = seg->mutable_candidate(0);
+  const size_t span = top_cand->effective_converted_segment_count();
+  if ((force_update_key || span > 1) && !top_cand->key.empty()) {
+    seg->set_key(top_cand->key);
+  }
+  if (span > 1 && raw_segment_index + 1 < segments->segments_size()) {
+    const size_t remaining_segments =
+        segments->segments_size() - 1 - raw_segment_index;
+    DCHECK_LE(span - 1, remaining_segments);
+    const size_t erase_count = std::min(span - 1, remaining_segments);
+    segments->erase_segments(raw_segment_index + 1, erase_count);
+    top_cand->converted_segment_count -= erase_count;
+  }
 }
 
 bool ShouldInitSegmentsForPrediction(absl::string_view key,
@@ -131,11 +155,10 @@ bool IsValidSegments(const ConversionRequest& request,
 
 }  // namespace
 
-Converter::Converter(
-    std::unique_ptr<engine::Modules> modules,
-    const ImmutableConverterFactory& immutable_converter_factory,
-    const PredictorFactory& predictor_factory,
-    const RewriterFactory& rewriter_factory)
+Converter::Converter(std::unique_ptr<engine::Modules> modules,
+                     ImmutableConverterFactory immutable_converter_factory,
+                     PredictorFactory predictor_factory,
+                     RewriterFactory rewriter_factory)
     : modules_(std::move(modules)),
       immutable_converter_(immutable_converter_factory(*modules_)),
       pos_matcher_(modules_->GetPosMatcher()),
@@ -292,29 +315,10 @@ void Converter::FinishConversion(const ConversionRequest& request,
   // segments are preserved for navigation and reversion, but upon commit,
   // covered trailing segments are merged and erased.
   const size_t hist_size = segments->history_segments_size();
+  const bool force_update_key =
+      request.request_type() != ConversionRequest::CONVERSION;
   for (size_t i = 0; i < segments->conversion_segments_size(); ++i) {
-    Segment* seg = segments->mutable_conversion_segment(i);
-    if (seg->candidates_size() == 0) {
-      continue;
-    }
-    const Candidate& top_cand = seg->candidate(0);
-    const size_t span = top_cand.effective_converted_segment_count();
-    // For multi-segment candidates (span > 1) or non-conversion requests
-    // (e.g. PREDICTION), update the segment key with the candidate's full
-    // composite reading before trailing segments are erased, ensuring that
-    // history recording and learning receive the complete segment key.
-    if ((request.request_type() != ConversionRequest::CONVERSION || span > 1) &&
-        !top_cand.key.empty()) {
-      seg->set_key(top_cand.key);
-    }
-    // When a candidate spans multiple conversion segments, absorb them into
-    // the current segment and erase the trailing (span - 1) segments.
-    if (span > 1 && i + 1 < segments->conversion_segments_size()) {
-      DCHECK_LE(span - 1, segments->conversion_segments_size() - 1 - i);
-      const size_t erase_count =
-          std::min(span - 1, segments->conversion_segments_size() - 1 - i);
-      segments->erase_segments(hist_size + i + 1, erase_count);
-    }
+    MergeMultiSegmentCandidate(segments, hist_size + i, force_update_key);
   }
 
   for (Segment& segment : *segments) {
@@ -342,7 +346,7 @@ void Converter::FinishConversion(const ConversionRequest& request,
 
   const prediction::Result history_result = HistorySegmentsToResult(*segments);
   const std::vector<prediction::Result> committed_results =
-      MakeLearningResultsFromSegments(*segments);
+      ConversionSegmentsToResults(*segments);
   const ConversionRequest finish_req = ConversionRequestBuilder()
                                            .SetConversionRequestView(request)
                                            .SetHistoryResultView(history_result)
@@ -470,10 +474,12 @@ bool Converter::CommitSegments(Segments* segments,
     // 2nd argument must always be 0 because on each iteration
     // 1st segment is submitted.
     // Using 0 means submitting 1st segment iteratively.
+    const size_t raw_segment_index = GetSegmentIndex(segments, 0);
     if (!CommitSegmentValueInternal(segments, 0, candidate_index[i],
                                     Segment::SUBMITTED)) {
       return false;
     }
+    MergeMultiSegmentCandidate(segments, raw_segment_index);
   }
   return true;
 }
@@ -589,7 +595,8 @@ void Converter::ApplyResultToSegments(const prediction::Result& result,
   size_t seg_idx = 0;
   for (const auto& inner_seg : result.inner_segments()) {
     if (seg_idx >= segments->conversion_segments_size()) break;
-    Segment* segment = segments->mutable_conversion_segment(seg_idx++);
+    const size_t current_seg_idx = seg_idx++;
+    Segment* segment = segments->mutable_conversion_segment(current_seg_idx);
 
     // Find existing candidate with matching value.
     int existing_index = -1;
@@ -608,23 +615,27 @@ void Converter::ApplyResultToSegments(const prediction::Result& result,
       cand->cost = std::min(cand->cost, result.cost);
       cand->wcost = std::min(cand->wcost, result.wcost);
       cand->attributes |= (result.attributes | additional_attributes);
-      if (!result.inner_segment_boundary.empty()) {
-        cand->inner_segment_boundary = result.inner_segment_boundary;
+      if (current_seg_idx < result.inner_segment_boundary.size()) {
+        cand->inner_segment_boundary = {
+            result.inner_segment_boundary[current_seg_idx]};
       }
     } else {
       Candidate* cand = (pos == 0) ? segment->push_front_candidate()
                                    : segment->insert_candidate(pos);
-      strings::Assign(cand->key, inner_seg.GetKey());
-      strings::Assign(cand->value, inner_seg.GetValue());
-      strings::Assign(cand->content_key, inner_seg.GetContentKey());
-      strings::Assign(cand->content_value, inner_seg.GetContentValue());
+      cand->key = inner_seg.GetKey();
+      cand->value = inner_seg.GetValue();
+      cand->content_key = inner_seg.GetContentKey();
+      cand->content_value = inner_seg.GetContentValue();
       cand->lid = result.lid;
       cand->rid = result.rid;
       cand->wcost = result.wcost;
       cand->cost = result.cost;
       cand->attributes = (result.attributes | additional_attributes);
       cand->consumed_key_size = result.consumed_key_size;
-      cand->inner_segment_boundary = result.inner_segment_boundary;
+      if (current_seg_idx < result.inner_segment_boundary.size()) {
+        cand->inner_segment_boundary = {
+            result.inner_segment_boundary[current_seg_idx]};
+      }
     }
   }
 }
@@ -640,10 +651,15 @@ std::vector<prediction::Result> Converter::PredictForConversion(
                                          .SetHistoryResultView(history_result)
                                          .Build();
 
-  // 1. Run SupplementalModel (PostCorrect) on default_result.
+  // 1. Run SupplementalModel (PostCorrect).
   // Stop applying post correction when handwriting mode, consistent with
   // DictionaryPredictor::MaybeApplyPostCorrection.
-  std::vector<prediction::Result> pc_results = {default_result};
+  // For single-segment conversion, passes up to 5 N-best candidates so that
+  // supplemental model works consistently with SUGGESTION mode.
+  // TODO(taku): Extend multi-segment conversion to also pass N-best candidates
+  // instead of only the single top composite result.
+  std::vector<prediction::Result> pc_results =
+      ConversionSegmentsToResults(segments);
   if (!request_util::IsHandwriting(conv_req) &&
       modules_->GetSupplementalModel().IsAvailable() &&
       RewriterInterface::DisableLegacyRewriter(
@@ -764,8 +780,16 @@ void Converter::PopulatePredictionResultsToSegments(
 
 void Converter::MaybeApplyPredictionToConversion(
     const ConversionRequest& request, Segments* segments) const {
+  // NOTE: Skip when `used_in_predictor_realtime_conversion` is true to prevent
+  // PostCorrect and UserHistoryPredictor from being called twice per
+  // keystroke (once inside RealtimeDecoder's nested StartConversion call and
+  // once in DictionaryPredictor).
+  // TODO(taku): This is a temporary workaround during the migration period;
+  // remove once nested Converter::StartConversion in RealtimeDecoder is
+  // deprecated and removed.
   if (segments == nullptr || segments->conversion_segments_size() == 0 ||
-      segments->resized()) {
+      segments->resized() ||
+      request.options().used_in_predictor_realtime_conversion) {
     return;
   }
 
@@ -925,7 +949,10 @@ bool Converter::Reload() {
   return rewriter().Reload() && predictor().Reload();
 }
 
-bool Converter::Sync() { return rewriter().Sync() && predictor().Sync(); }
+bool Converter::Sync() {
+  modules().GetSupplementalModel().ClearCache();
+  return rewriter().Sync() && predictor().Sync();
+}
 
 bool Converter::Wait() {
   modules().GetUserDictionary().WaitForReloader();

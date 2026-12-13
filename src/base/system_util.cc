@@ -32,6 +32,7 @@
 #include <cstdint>
 #include <cstring>
 #include <string>
+#include <utility>
 
 #include "absl/base/no_destructor.h"
 #include "absl/log/check.h"
@@ -72,6 +73,9 @@
 
 #include "base/win32/wide_char.h"
 #include "base/win32/win_util.h"
+
+// <windows.h> defines CreateDirectory as CreateDirectoryW.
+#undef CreateDirectory
 #else  // _WIN32
 #include <pwd.h>
 #include <sys/mman.h>
@@ -137,6 +141,7 @@ class UserProfileDirectoryImpl final {
 
   std::string GetDir();
   void SetDir(const std::string& dir);
+  std::string ExchangeDir(absl::string_view dir);
 
  private:
   friend class absl::NoDestructor<UserProfileDirectoryImpl>;
@@ -171,6 +176,11 @@ std::string UserProfileDirectoryImpl::GetDir() {
 void UserProfileDirectoryImpl::SetDir(const std::string& dir) {
   absl::MutexLock l(mutex_);
   dir_ = dir;
+}
+
+std::string UserProfileDirectoryImpl::ExchangeDir(absl::string_view dir) {
+  absl::MutexLock l(mutex_);
+  return std::exchange(dir_, std::string(dir));
 }
 
 std::string UserProfileDirectoryImpl::GetUserProfileDirectory() const {
@@ -280,6 +290,11 @@ std::string SystemUtil::GetLoggingDirectory() {
 
 void SystemUtil::SetUserProfileDirectory(const std::string& path) {
   UserProfileDirectoryImpl::GetInstance()->SetDir(path);
+}
+
+std::string SystemUtil::ExchangeUserProfileDirectoryForTesting(
+    absl::string_view path) {
+  return UserProfileDirectoryImpl::GetInstance()->ExchangeDir(path);
 }
 
 #ifdef _WIN32
@@ -642,6 +657,22 @@ void SystemUtil::DisableIME() {
   // Windows Vista and later.
   // https://msdn.microsoft.com/en-us/library/windows/desktop/dd318537.aspx
   ::ImmDisableIME(-1);
+#endif  // _WIN32
+}
+
+uint32_t SystemUtil::GetProcessId() {
+#if defined(_WIN32)
+  return static_cast<uint32_t>(::GetCurrentProcessId());
+#else   // _WIN32
+  return static_cast<uint32_t>(::getpid());
+#endif  // _WIN32
+}
+
+uint32_t SystemUtil::GetThreadIdForWindows() {
+#if defined(_WIN32)
+  return static_cast<uint32_t>(::GetCurrentThreadId());
+#else   // _WIN32
+  return 0;
 #endif  // _WIN32
 }
 

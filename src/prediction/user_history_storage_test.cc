@@ -30,6 +30,7 @@
 #include "prediction/user_history_storage.h"
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -38,7 +39,10 @@
 #include "absl/strings/string_view.h"
 #include "base/file/temp_dir.h"
 #include "base/file_util.h"
+#include "base/number_util.h"
 #include "base/thread.h"
+#include "config/character_form_manager.h"
+#include "protocol/config.pb.h"
 #include "storage/encrypted_string_storage.h"
 #include "testing/gmock.h"
 #include "testing/gunit.h"
@@ -67,6 +71,7 @@ class UserHistoryStorageTestPeer
 
 TEST_F(UserHistoryStorageTest, BasicTest) {
   UserHistoryStorage storage;
+  storage.Wait();
 
   EXPECT_TRUE(storage.IsEmpty());
   EXPECT_FALSE(storage.Head());
@@ -420,6 +425,138 @@ TEST_F(UserHistoryStorageTest, UserHistoryStorageContainingInvalidEntries) {
       });
 
   EXPECT_EQ(valid_num, 1);
+}
+
+TEST_F(UserHistoryStorageTest, CharacterFormStorageTest) {
+  const TempFile file = testing::MakeTempFileOrDie();
+  auto* manager = config::CharacterFormManager::GetCharacterFormManager();
+  manager->SetDefaultRule();
+  manager->ClearHistory();
+
+  {
+    UserHistoryStorage storage(file.path());
+    storage.Wait();
+
+    manager->SetCharacterForm("012", config::Config::HALF_WIDTH);
+    manager->SetCharacterForm("ABC", config::Config::HALF_WIDTH);
+    manager->SetLastNumberStyle(
+        {config::Config::HALF_WIDTH, NumberUtil::NumberString::NUMBER_CIRCLED});
+    EXPECT_TRUE(manager->IsStorageDirty());
+
+    // Even when `storage` has no prediction entries, Save() persists
+    // CharacterFormManager state.
+    EXPECT_TRUE(storage.Save());
+    EXPECT_FALSE(manager->IsStorageDirty());
+  }
+
+  EXPECT_OK(FileUtil::FileExists(file.path()));
+
+  // Reset in-memory state and reload from disk via UserHistoryStorage.
+  manager->ClearHistory();
+  EXPECT_EQ(manager->GetConversionCharacterForm("012"),
+            config::Config::FULL_WIDTH);
+  EXPECT_EQ(manager->GetLastNumberStyle(), std::nullopt);
+
+  {
+    UserHistoryStorage storage(file.path());
+    storage.Wait();
+
+    EXPECT_EQ(manager->GetConversionCharacterForm("012"),
+              config::Config::HALF_WIDTH);
+    EXPECT_EQ(manager->GetConversionCharacterForm("ABC"),
+              config::Config::HALF_WIDTH);
+    const auto number_style = manager->GetLastNumberStyle();
+    ASSERT_TRUE(number_style.has_value());
+    EXPECT_EQ(number_style->form, config::Config::HALF_WIDTH);
+    EXPECT_EQ(number_style->style, NumberUtil::NumberString::NUMBER_CIRCLED);
+
+    // Clearing UserHistoryStorage also clears CharacterFormManager history.
+    storage.Clear();
+    EXPECT_EQ(manager->GetConversionCharacterForm("012"),
+              config::Config::FULL_WIDTH);
+    EXPECT_EQ(manager->GetLastNumberStyle(), std::nullopt);
+    EXPECT_FALSE(FileUtil::FileExists(file.path()).ok());
+  }
+}
+
+TEST_F(UserHistoryStorageTest, ClearWhileAsyncLoadAndSaveTest) {
+  const TempFile file = testing::MakeTempFileOrDie();
+  UserHistoryStorage storage(file.path());
+  storage.Wait();
+
+  for (int i = 0; i < 1000; ++i) {
+    storage.Insert(MakeEntry(i));
+  }
+  EXPECT_TRUE(storage.Save());
+  EXPECT_OK(FileUtil::FileExists(file.path()));
+
+  // Clear() while AsyncLoad() is in flight must wait for the background task
+  // and leave both memory and disk cleared.
+  storage.AsyncLoad();
+  storage.Clear();
+  storage.Wait();
+  EXPECT_TRUE(storage.IsEmpty());
+  EXPECT_FALSE(FileUtil::FileExists(file.path()).ok());
+
+  // Clear() while AsyncSave() is in flight must wait for the background task
+  // and not allow the old snapshot to be written back to disk.
+  for (int i = 0; i < 1000; ++i) {
+    storage.Insert(MakeEntry(i));
+  }
+  storage.AsyncSave();
+  storage.Clear();
+  storage.Wait();
+  EXPECT_TRUE(storage.IsEmpty());
+  EXPECT_FALSE(FileUtil::FileExists(file.path()).ok());
+}
+
+TEST_F(UserHistoryStorageTest, LoadClearsMemoryWhenFileRemovedTest) {
+  const TempFile file = testing::MakeTempFileOrDie();
+  UserHistoryStorage storage1(file.path());
+  storage1.Wait();
+  storage1.Insert(MakeEntry(1));
+  EXPECT_TRUE(storage1.Save());
+  EXPECT_OK(FileUtil::FileExists(file.path()));
+
+  // A second instance loads the saved history from disk.
+  UserHistoryStorage storage2(file.path());
+  storage2.Wait();
+  EXPECT_FALSE(storage2.IsEmpty());
+
+  // Clearing storage1 removes the file on disk.
+  storage1.Clear();
+  EXPECT_FALSE(FileUtil::FileExists(file.path()).ok());
+
+  // Reloading storage2 when the backing file no longer exists must clear its
+  // in-memory cache rather than retaining stale entries.
+  storage2.AsyncLoad();
+  storage2.Wait();
+  EXPECT_TRUE(storage2.IsEmpty());
+
+  // If storage2 has unsaved in-memory entries and Load() fails due to a
+  // corrupted storage file, both the in-memory cache and needs_sync_ must be
+  // reset so a subsequent Save() does not unlink the backing file.
+  storage2.Insert(MakeEntry(2));
+  EXPECT_FALSE(storage2.IsEmpty());
+  ASSERT_OK(FileUtil::SetContents(file.path(), "corrupted_storage"));
+  storage2.AsyncLoad();
+  storage2.Wait();
+  EXPECT_TRUE(storage2.IsEmpty());
+  EXPECT_TRUE(storage2.Save());
+  EXPECT_OK(FileUtil::FileExists(file.path()));
+
+  // Likewise, if EncryptedStringStorage succeeds but the decrypted payload is
+  // not a valid UserHistory protobuf, Load() must clear the in-memory cache and
+  // reset needs_sync_.
+  storage2.Insert(MakeEntry(3));
+  EXPECT_FALSE(storage2.IsEmpty());
+  storage::EncryptedStringStorage encrypted_storage(file.path());
+  ASSERT_TRUE(encrypted_storage.Save("invalid_protobuf_payload"));
+  storage2.AsyncLoad();
+  storage2.Wait();
+  EXPECT_TRUE(storage2.IsEmpty());
+  EXPECT_TRUE(storage2.Save());
+  EXPECT_OK(FileUtil::FileExists(file.path()));
 }
 
 }  // namespace mozc::prediction

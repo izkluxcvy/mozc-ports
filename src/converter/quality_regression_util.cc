@@ -58,6 +58,7 @@
 #include "converter/segments.h"
 #include "protocol/commands.pb.h"
 #include "request/conversion_request.h"
+#include "re2/re2.h"
 
 namespace mozc {
 namespace quality_regression {
@@ -120,14 +121,20 @@ absl::StatusOr<uint32_t> GetPlatformFromString(absl::string_view str) {
   std::string lower;
   lower.assign(str.data(), str.size());
   Util::LowerString(&lower);
-  if (str == "desktop") {
+  if (lower == "desktop") {
     return QualityRegressionUtil::DESKTOP;
   }
-  if (str == "oss") {
+  if (lower == "oss") {
     return QualityRegressionUtil::OSS;
   }
-  if (str == "mobile") {
+  if (lower == "mobile") {
     return QualityRegressionUtil::MOBILE;
+  }
+  if (lower == "preload") {
+    return QualityRegressionUtil::PRELOAD;
+  }
+  if (lower == "all") {
+    return QualityRegressionUtil::ALL;
   }
   return absl::InvalidArgumentError(
       absl::StrCat("Unknown platform name: ", str));
@@ -206,7 +213,7 @@ absl::Status ParseFileInternal(
   }
   std::string line;
   while (!std::getline(ifs, line).fail()) {
-    if (line.empty() || line.c_str()[0] == '#') {
+    if (line.empty() || line[0] == '#') {
       continue;
     }
     QualityRegressionUtil::TestItem item;
@@ -368,11 +375,14 @@ absl::StatusOr<bool> QualityRegressionUtil::ConvertAndTest(
     i += segment.candidate(0).effective_converted_segment_count();
   }
 
-  if (command == kConversionMatch) {
-    return (actual_value->find(expected_value) != std::string::npos);
-  }
-  if (command == kConversionNotMatch) {
-    return (actual_value->find(expected_value) == std::string::npos);
+  if (command == kConversionMatch || command == kConversionNotMatch) {
+    const RE2 regex(expected_value);
+    if (!regex.ok()) {
+      return absl::InvalidArgumentError(
+          absl::StrCat("Invalid regex: ", expected_value));
+    }
+    const bool matched = RE2::FullMatch(*actual_value, regex);
+    return (command == kConversionMatch) ? matched : !matched;
   }
 
   const int32_t actual_rank = GetRank(expected_value, segments, 0);
@@ -409,6 +419,9 @@ std::string QualityRegressionUtil::GetPlatformString(
   }
   if (platform_bitfiled & MOBILE) {
     v.push_back("MOBILE");
+  }
+  if (platform_bitfiled & PRELOAD) {
+    v.push_back("PRELOAD");
   }
   if (v.empty()) {
     v.push_back("UNKNOWN");

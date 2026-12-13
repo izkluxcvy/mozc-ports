@@ -31,6 +31,7 @@
 #define MOZC_ENGINE_ENGINE_H_
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -41,7 +42,6 @@
 #include "converter/converter.h"
 #include "converter/converter_interface.h"
 #include "data_manager/data_manager.h"
-#include "dictionary/user_dictionary.h"
 #include "engine/data_loader.h"
 #include "engine/engine_converter.h"
 #include "engine/engine_converter_interface.h"
@@ -93,7 +93,6 @@ class Engine : public EngineInterface {
 
   bool ClearUserHistory() override;
   bool ClearUserPrediction() override;
-  bool ClearUnusedUserPrediction() override;
   bool AddUserHistory(absl::string_view key, absl::string_view value) override;
 
   absl::Status ReloadModules(std::unique_ptr<engine::Modules> modules);
@@ -129,8 +128,6 @@ class Engine : public EngineInterface {
 
   void ClearOldSupplementalModels() override;
 
-  void ImportUserDictionary(std::string name, std::string tsv) override;
-
   void SetAlwaysWaitForTesting(bool value) { always_wait_for_testing_ = value; }
 
  private:
@@ -143,12 +140,10 @@ class Engine : public EngineInterface {
 
   DataLoader loader_;
 
-  std::unique_ptr<engine::SupplementalModelInterface> supplemental_model_;
   std::shared_ptr<converter::Converter> converter_;
   std::shared_ptr<ConverterInterface> minimal_converter_;
   std::unique_ptr<DataLoader::Response> loader_response_;
-  std::unique_ptr<user_dictionary::AsyncUserDictionaryImporter>
-      async_user_dictionary_importer_;
+  std::optional<EngineReloadRequest> pending_supplemental_model_request_;
   bool always_wait_for_testing_ = false;
 };
 

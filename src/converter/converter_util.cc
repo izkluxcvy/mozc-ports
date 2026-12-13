@@ -37,11 +37,11 @@
 #include <utility>
 #include <vector>
 
+#include "absl/algorithm/container.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
-#include "base/strings/assign.h"
 #include "converter/attribute.h"
 #include "converter/candidate.h"
 #include "converter/inner_segment.h"
@@ -59,7 +59,9 @@ std::optional<prediction::Result> ConversionSegmentsToResult(
 
   prediction::Result result;
   InnerSegmentBoundaryBuilder builder;
-  for (const Segment& segment : segments) {
+  int last_rid = 0;
+  for (size_t i = 0; i < segments.size();) {
+    const Segment& segment = segments[i];
     if (segment.candidates_size() == 0) {
       return std::nullopt;
     }
@@ -69,13 +71,16 @@ std::optional<prediction::Result> ConversionSegmentsToResult(
     result.attributes |= candidate.attributes;
     result.wcost += candidate.wcost;
     result.cost += candidate.cost;
-    builder.Add(candidate.key.size(), candidate.value.size(),
-                candidate.content_key.size(), candidate.content_value.size());
+    for (const InnerSegments::IteratorData& data : candidate.inner_segments()) {
+      builder.Add(data);
+    }
+    last_rid = candidate.rid;
+    i += candidate.effective_converted_segment_count();
   }
 
   result.inner_segment_boundary = builder.Build(result.key, result.value);
   result.lid = segments.front().candidate(0).lid;
-  result.rid = segments.back().candidate(0).rid;
+  result.rid = last_rid;
 
   return result;
 }
@@ -108,21 +113,18 @@ prediction::Result HistorySegmentsToResult(
   return result;
 }
 
-std::vector<prediction::Result> MakeLearningResultsFromSegments(
-    const Segments& segments) {
+std::vector<prediction::Result> ConversionSegmentsToResults(
+    const Segments& segments, size_t max_results) {
   if (segments.conversion_segments_size() == 0) {
     return {};
   }
 
   // - segments_size = 1: Populates the nbest candidates to result.
   if (segments.conversion_segments_size() == 1) {
-    // Populates only top 5 results.
-    // See UserHistoryPredictor::MaybeRemoveUnselectedHistory
-    constexpr int kMaxHistorySize = 5;
     std::vector<prediction::Result> results;
     for (const auto& candidate : segments.conversion_segment(0).candidates()) {
       results.push_back(CandidateToResult(*candidate));
-      if (results.size() >= kMaxHistorySize) break;
+      if (results.size() >= max_results) break;
     }
     return results;
   }
@@ -139,10 +141,10 @@ std::vector<prediction::Result> MakeLearningResultsFromSegments(
 
 prediction::Result CandidateToResult(const Candidate& candidate) {
   prediction::Result result;
-  strings::Assign(result.key, candidate.key);
-  strings::Assign(result.value, candidate.value);
-  strings::Assign(result.description, candidate.description);
-  strings::Assign(result.display_value, candidate.display_value);
+  result.key = candidate.key;
+  result.value = candidate.value;
+  result.description = candidate.description;
+  result.display_value = candidate.display_value;
   result.lid = candidate.lid;
   result.rid = candidate.rid;
   result.wcost = candidate.wcost;
@@ -193,10 +195,10 @@ Segments PrepareSegmentsFromRequest(const ConversionRequest& request) {
     seg->set_key(key);
     seg->set_segment_type(Segment::HISTORY);
     Candidate* candidate = seg->add_candidate();
-    strings::Assign(candidate->key, key);
-    strings::Assign(candidate->value, value);
-    strings::Assign(candidate->content_key, content_key);
-    strings::Assign(candidate->content_value, content_value);
+    candidate->key = key;
+    candidate->value = value;
+    candidate->content_key = content_key;
+    candidate->content_value = content_value;
   };
 
   for (const auto& iter : result.inner_segments()) {
@@ -357,10 +359,10 @@ void ApplyResultToSegmentsMultiSegment(const prediction::Result& result,
       Candidate* cand = (pos == 0 && target_segment->candidates_size() > 0)
                             ? target_segment->push_front_candidate()
                             : target_segment->insert_candidate(pos);
-      strings::Assign(cand->key, combined_key);
-      strings::Assign(cand->value, combined_value);
-      strings::Assign(cand->content_key, combined_content_key);
-      strings::Assign(cand->content_value, combined_content_value);
+      cand->key = combined_key;
+      cand->value = combined_value;
+      cand->content_key = combined_content_key;
+      cand->content_value = combined_content_value;
       cand->converted_segment_count = num_segs;
       cand->lid = result.lid;
       cand->rid = result.rid;
@@ -387,10 +389,9 @@ std::vector<prediction::Result> MergePredictionResults(
 
   auto append_unique = [](prediction::Result res,
                           std::vector<prediction::Result>* dst) {
-    if (std::none_of(dst->begin(), dst->end(),
-                     [&res](const prediction::Result& r) {
-                       return r.value == res.value;
-                     })) {
+    if (absl::c_none_of(*dst, [&res](const prediction::Result& r) {
+          return r.value == res.value;
+        })) {
       dst->push_back(std::move(res));
     }
   };

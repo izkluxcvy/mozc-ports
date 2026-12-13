@@ -31,20 +31,17 @@
 
 #include <QMessageBox>
 
+#include "base/port.h"
 #include "gui/base/util.h"
 
 #ifdef _WIN32
 #include "base/run_level.h"
-#include "config/stats_config_util.h"
+#include "gui/base/stats_config_util.h"
 #include "win32/cache_service/cache_service_manager.h"
 #endif  // _WIN32
 
 namespace mozc {
 namespace gui {
-
-#ifdef _WIN32
-using mozc::config::StatsConfigUtil;
-#endif  // _WIN32
 
 AdministrationDialog::AdministrationDialog()
     : dialog_title_(
@@ -55,8 +52,8 @@ AdministrationDialog::AdministrationDialog()
   setWindowModality(Qt::NonModal);
 
   // signal/slot
-  connect(AdministrationDialogbuttonBox, SIGNAL(clicked(QAbstractButton *)),
-          this, SLOT(clicked(QAbstractButton *)));
+  connect(AdministrationDialogbuttonBox, SIGNAL(clicked(QAbstractButton*)),
+          this, SLOT(clicked(QAbstractButton*)));
 
   // When clicking these messages, CheckBoxs corresponding
   // to them should be toggled.
@@ -66,9 +63,9 @@ AdministrationDialog::AdministrationDialog()
 
 #ifdef _WIN32
 
-#ifdef CHANNEL_DEV
-  usageStatsCheckBox->setEnabled(false);
-#endif  // CHANNEL_DEV
+  if constexpr (port::IsChannelDev()) {
+    usageStatsCheckBox->setEnabled(false);
+  }
 
   usageStatsCheckBox->setChecked(StatsConfigUtil::IsEnabled());
 
@@ -99,7 +96,7 @@ bool AdministrationDialog::CanStartService() {
   return true;
 }
 
-void AdministrationDialog::clicked(QAbstractButton *button) {
+void AdministrationDialog::clicked(QAbstractButton* button) {
 #ifdef _WIN32
   switch (AdministrationDialogbuttonBox->buttonRole(button)) {
     case QDialogButtonBox::ApplyRole:
@@ -152,12 +149,12 @@ void AdministrationDialog::clicked(QAbstractButton *button) {
 }
 
 // Catch MouseButtonRelease event to toggle the CheckBoxes
-bool AdministrationDialog::eventFilter(QObject *obj, QEvent *event) {
+bool AdministrationDialog::eventFilter(QObject* obj, QEvent* event) {
   if (event->type() == QEvent::MouseButtonRelease) {
     if (obj == usageStatsMessage) {
-#ifndef CHANNEL_DEV
-      usageStatsCheckBox->toggle();
-#endif  // CHANNEL_DEV
+      if constexpr (!port::IsChannelDev()) {
+        usageStatsCheckBox->toggle();
+      }
     }
   }
   return QObject::eventFilter(obj, event);

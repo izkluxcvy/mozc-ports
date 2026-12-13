@@ -41,6 +41,7 @@
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
 #include "base/container/serialized_string_array.h"
+#include "base/port.h"
 #include "base/text_normalizer.h"
 #include "base/util.h"
 #include "converter/attribute.h"
@@ -127,6 +128,11 @@ constexpr EmojiData kTestEmojiList[] = {
     {"🛘", EmojiVersion::E17_0},  // 1F6D8 LANDSLIDE
     {"🫍", EmojiVersion::E17_0},  // 1FACD ORCA
     {"🫯", EmojiVersion::E17_0},  // 1FAEF FIGHT_CLOUD
+
+    // Emoji 18.0 Example
+    {"🛙", EmojiVersion::E18_0},  // 1F6D9 LIGHTHOUSE
+    {"🫌", EmojiVersion::E18_0},  // 1FACC MONARCH_BUTTERFLY
+    {"🫝", EmojiVersion::E18_0},  // 1FADD PICKLE
 };
 
 // This data manager overrides GetEmojiRewriterData() to return the above test
@@ -332,6 +338,36 @@ TEST_F(EnvironmentalFilterRewriterTest, EmojiFilterE160Test) {
   }
 }
 
+TEST_F(EnvironmentalFilterRewriterTest, EmojiFilterE180Test) {
+  // Emoji 18.0 characters are filtered by default.
+  {
+    Segments segments;
+    const ConversionRequest request;
+
+    segments.Clear();
+    AddSegment("えもじ", {"🛙", "🫌", "🫝"}, &segments);
+
+    EXPECT_TRUE(rewriter_.Rewrite(request, &segments));
+    EXPECT_EQ(segments.conversion_segment(0).candidates_size(), 0);
+  }
+
+  // Emoji 18.0 characters are added when they are renderable.
+  {
+    commands::Request request;
+    request.add_additional_renderable_character_groups(
+        commands::Request::EMOJI_18_0);
+    Segments segments;
+    const ConversionRequest conversion_request =
+        ConversionRequestBuilder().SetRequest(request).Build();
+
+    segments.Clear();
+    AddSegment("えもじ", {"🛙", "🫌", "🫝"}, &segments);
+
+    EXPECT_FALSE(rewriter_.Rewrite(conversion_request, &segments));
+    EXPECT_EQ(segments.conversion_segment(0).candidates_size(), 3);
+  }
+}
+
 TEST_F(EnvironmentalFilterRewriterTest, RemoveTest) {
   Segments segments;
   const ConversionRequest request;
@@ -484,17 +520,17 @@ TEST_F(EnvironmentalFilterRewriterTest, NormalizationTest) {
   AddSegment("なみ", "〜", &segments);
   constexpr char description[] = "[全]波ダッシュ";
   segments.mutable_segment(0)->mutable_candidate(0)->description = description;
-#ifdef _WIN32
-  EXPECT_TRUE(rewriter_.Rewrite(request, &segments));
-  // U+FF5E
-  EXPECT_EQ(segments.segment(0).candidate(0).value, "～");
-  EXPECT_TRUE(segments.segment(0).candidate(0).description.empty());
-#else   // _WIN32
-  EXPECT_FALSE(rewriter_.Rewrite(request, &segments));
-  // U+301C
-  EXPECT_EQ(segments.segment(0).candidate(0).value, "〜");
-  EXPECT_EQ(segments.segment(0).candidate(0).description, description);
-#endif  // _WIN32
+  if constexpr (port::IsWindows()) {
+    EXPECT_TRUE(rewriter_.Rewrite(request, &segments));
+    // U+FF5E
+    EXPECT_EQ(segments.segment(0).candidate(0).value, "～");
+    EXPECT_TRUE(segments.segment(0).candidate(0).description.empty());
+  } else {
+    EXPECT_FALSE(rewriter_.Rewrite(request, &segments));
+    // U+301C
+    EXPECT_EQ(segments.segment(0).candidate(0).value, "〜");
+    EXPECT_EQ(segments.segment(0).candidate(0).description, description);
+  }
 
   // Wave dash (U+301C) w/ normalization
   segments.Clear();

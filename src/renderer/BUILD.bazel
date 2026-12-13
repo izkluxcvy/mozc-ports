@@ -114,6 +114,7 @@ mozc_cc_library(
     deps = [
         ":renderer_interface",
         "//base:const",
+        "//base:port",
         "//base:random",
         "//base:system_util",
         "//base:vlog",
@@ -153,10 +154,7 @@ mozc_cc_test(
 
 mozc_cc_library(
     name = "table_layout",
-    srcs = [
-        "table_layout.cc",
-        "table_layout_interface.h",
-    ],
+    srcs = ["table_layout.cc"],
     hdrs = ["table_layout.h"],
     visibility = ["//renderer:__subpackages__"],
     deps = [
@@ -169,10 +167,7 @@ mozc_cc_library(
 mozc_cc_test(
     name = "table_layout_test",
     size = "small",
-    srcs = [
-        "table_layout_interface.h",
-        "table_layout_test.cc",
-    ],
+    srcs = ["table_layout_test.cc"],
     tags = ["noandroid"],
     deps = [
         ":table_layout",
@@ -241,10 +236,20 @@ mozc_embed_file(
     var_name = "kStyleTextProto",
 )
 
+mozc_embed_file(
+    name = "renderer_style_dark_data",
+    srcs = ["renderer_style_dark.textproto"],
+    out = "renderer_style_dark.inc",
+    as_string_view = True,
+    skip_until = "# proto-file:",
+    var_name = "kStyleDarkTextProto",
+)
+
 mozc_cc_library(
     name = "renderer_style_handler",
     srcs = [
         "renderer_style_handler.cc",
+        ":renderer_style_dark_data",
         ":renderer_style_data",
     ],
     hdrs = ["renderer_style_handler.h"],

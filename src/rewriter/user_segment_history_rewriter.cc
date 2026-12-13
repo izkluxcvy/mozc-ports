@@ -39,36 +39,33 @@
 #include <string>
 #include <vector>
 
+#include "absl/algorithm/container.h"
 #include "absl/container/btree_set.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/status/status.h"
-#include "absl/strings/str_cat.h"
 #include "absl/strings/str_join.h"
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
 #include "base/config_file_stream.h"
 #include "base/file_util.h"
-#include "base/number_util.h"
+#include "base/strings/japanese.h"
 #include "base/util.h"
 #include "base/vlog.h"
-#include "config/character_form_manager.h"
 #include "converter/attribute.h"
 #include "converter/candidate.h"
+#include "converter/inner_segment.h"
 #include "converter/segments.h"
 #include "dictionary/pos_group.h"
 #include "dictionary/pos_matcher.h"
 #include "protocol/config.pb.h"
 #include "request/conversion_request.h"
 #include "rewriter/rewriter_interface.h"
-#include "rewriter/variants_rewriter.h"
 #include "storage/lru_storage.h"
-#include "transliteration/transliteration.h"
 
 namespace mozc {
 namespace {
 
-using ::mozc::config::CharacterFormManager;
 using ::mozc::config::Config;
 using ::mozc::dictionary::PosGroup;
 using ::mozc::dictionary::PosMatcher;
@@ -178,6 +175,10 @@ class FeatureKey {
   const size_t index_;
 };
 
+inline std::string NormalizeValue(absl::string_view value) {
+  return japanese::FullWidthAsciiToHalfWidthAscii(value);
+}
+
 // Feature "Left Right"
 std::string FeatureKey::LeftRight(absl::string_view base_key,
                                   absl::string_view base_value) const {
@@ -187,8 +188,10 @@ std::string FeatureKey::LeftRight(absl::string_view base_key,
   const int j1 = GetDefaultCandidateIndex(segments_.segment(index_ - 1));
   const int j2 = GetDefaultCandidateIndex(segments_.segment(index_ + 1));
   return StrJoinWithTabs(
-      "LR", base_key, segments_.segment(index_ - 1).candidate(j1).value,
-      base_value, segments_.segment(index_ + 1).candidate(j2).value);
+      "LR", base_key,
+      NormalizeValue(segments_.segment(index_ - 1).candidate(j1).value),
+      NormalizeValue(base_value),
+      NormalizeValue(segments_.segment(index_ + 1).candidate(j2).value));
 }
 
 // Feature "Left Left"
@@ -200,8 +203,10 @@ std::string FeatureKey::LeftLeft(absl::string_view base_key,
   const int j1 = GetDefaultCandidateIndex(segments_.segment(index_ - 2));
   const int j2 = GetDefaultCandidateIndex(segments_.segment(index_ - 1));
   return StrJoinWithTabs(
-      "LL", base_key, segments_.segment(index_ - 2).candidate(j1).value,
-      segments_.segment(index_ - 1).candidate(j2).value, base_value);
+      "LL", base_key,
+      NormalizeValue(segments_.segment(index_ - 2).candidate(j1).value),
+      NormalizeValue(segments_.segment(index_ - 1).candidate(j2).value),
+      NormalizeValue(base_value));
 }
 
 // Feature "Right Right"
@@ -212,9 +217,10 @@ std::string FeatureKey::RightRight(absl::string_view base_key,
   }
   const int j1 = GetDefaultCandidateIndex(segments_.segment(index_ + 1));
   const int j2 = GetDefaultCandidateIndex(segments_.segment(index_ + 2));
-  return StrJoinWithTabs("RR", base_key, base_value,
-                         segments_.segment(index_ + 1).candidate(j1).value,
-                         segments_.segment(index_ + 2).candidate(j2).value);
+  return StrJoinWithTabs(
+      "RR", base_key, NormalizeValue(base_value),
+      NormalizeValue(segments_.segment(index_ + 1).candidate(j1).value),
+      NormalizeValue(segments_.segment(index_ + 2).candidate(j2).value));
 }
 
 // Feature "Left"
@@ -224,9 +230,10 @@ std::string FeatureKey::Left(absl::string_view base_key,
     return "";
   }
   const int j = GetDefaultCandidateIndex(segments_.segment(index_ - 1));
-  return StrJoinWithTabs("L", base_key,
-                         segments_.segment(index_ - 1).candidate(j).value,
-                         base_value);
+  return StrJoinWithTabs(
+      "L", base_key,
+      NormalizeValue(segments_.segment(index_ - 1).candidate(j).value),
+      NormalizeValue(base_value));
 }
 
 // Feature "Right"
@@ -236,14 +243,15 @@ std::string FeatureKey::Right(absl::string_view base_key,
     return "";
   }
   const int j = GetDefaultCandidateIndex(segments_.segment(index_ + 1));
-  return StrJoinWithTabs("R", base_key, base_value,
-                         segments_.segment(index_ + 1).candidate(j).value);
+  return StrJoinWithTabs(
+      "R", base_key, NormalizeValue(base_value),
+      NormalizeValue(segments_.segment(index_ + 1).candidate(j).value));
 }
 
 // Feature "Current"
 std::string FeatureKey::Current(absl::string_view base_key,
                                 absl::string_view base_value) const {
-  return StrJoinWithTabs("C", base_key, base_value);
+  return StrJoinWithTabs("C", base_key, NormalizeValue(base_value));
 }
 
 // Feature "Single"
@@ -252,7 +260,7 @@ std::string FeatureKey::Single(absl::string_view base_key,
   if (segments_.conversion_segments_size() != 1) {
     return "";
   }
-  return StrJoinWithTabs("S", base_key, base_value);
+  return StrJoinWithTabs("S", base_key, NormalizeValue(base_value));
 }
 
 // Feature "Left Number"
@@ -267,7 +275,7 @@ std::string FeatureKey::LeftNumber(absl::string_view base_key,
   if (pos_matcher_.IsNumber(candidate.rid) ||
       pos_matcher_.IsKanjiNumber(candidate.rid) ||
       Util::GetScriptType(candidate.value) == Util::NUMBER) {
-    return StrJoinWithTabs("LN", base_key, base_value);
+    return StrJoinWithTabs("LN", base_key, NormalizeValue(base_value));
   }
   return "";
 }
@@ -284,7 +292,7 @@ std::string FeatureKey::RightNumber(absl::string_view base_key,
   if (pos_matcher_.IsNumber(candidate.lid) ||
       pos_matcher_.IsKanjiNumber(candidate.lid) ||
       Util::GetScriptType(candidate.value) == Util::NUMBER) {
-    return StrJoinWithTabs("RN", base_key, base_value);
+    return StrJoinWithTabs("RN", base_key, NormalizeValue(base_value));
   }
   return "";
 }
@@ -301,25 +309,6 @@ bool IsNumberSegment(const Segment& segment) {
     }
   }
   return is_number;
-}
-
-// NormalizeCandidate using config
-void NormalizeCandidate(const Segment* segment, int n,
-                        std::string* normalized_value) {
-  const converter::Candidate& candidate = segment->candidate(n);
-
-  // use "AS IS"
-  if (candidate.attributes & converter::Attribute::NO_VARIANTS_EXPANSION) {
-    *normalized_value = candidate.value;
-    return;
-  }
-
-  std::string result = candidate.value;
-  if (candidate.style == NumberUtil::NumberString::DEFAULT_STYLE) {
-    CharacterFormManager::GetCharacterFormManager()->ConvertConversionString(
-        candidate.value, &result);
-  }
-  *normalized_value = result;
 }
 
 // Gets the candidate index which has same value as given candidate.
@@ -350,17 +339,32 @@ bool IsT13NCandidate(const converter::Candidate& cand) {
   return (cand.lid == 0 && cand.rid == 0);
 }
 
+// Returns true if the ablation bit `mode` is set in the request.
+bool IsModeEnabled(const ConversionRequest& request,
+                   UserSegmentHistoryRewriter::Mode mode) {
+  return (request.request()
+              .decoder_experiment_params()
+              .disable_user_segment_history_rewriter_mode() &
+          mode) != 0;
+}
+
 }  // namespace
 
 bool UserSegmentHistoryRewriter::SortCandidates(
+    const ConversionRequest& request,
     absl::Span<const ScoreCandidate> sorted_scores, Segment* segment) const {
   const uint32_t top_score = sorted_scores[0].score;
-  const size_t size = std::min(sorted_scores.size(), kMaxRerankSize);
   constexpr uint32_t kScoreGap = 20;  // TODO(taku): no justification
+  // When DISABLE_MULTI_CANDIDATE_RERANK is set, only the top-scored candidate
+  // is promoted.
+  const size_t max_rerank_size =
+      IsModeEnabled(request, DISABLE_MULTI_CANDIDATE_RERANK) ? 1
+                                                             : kMaxRerankSize;
   absl::btree_set<std::string> seen;
 
   size_t next_pos = 0;
-  for (size_t n = 0; n < size; ++n) {
+  for (size_t n = 0; n < sorted_scores.size() && next_pos < max_rerank_size;
+       ++n) {
     // Move candidates when the score is close to the top score.
     if (kScoreGap < (top_score - sorted_scores[n].score)) {
       break;
@@ -374,58 +378,13 @@ bool UserSegmentHistoryRewriter::SortCandidates(
       return false;
     }
 
-    // We check character form here. If user prefers "half-width",
-    // Mozc always provides half-width even when user input
-    // full-width before.
-    std::string normalized_value;
-    NormalizeCandidate(segment, old_position, &normalized_value);
-
-    if (normalized_value != candidate->value) {
-      const converter::Candidate* normalized_cand = nullptr;
-      int pos = segment->candidates_size();
-      for (size_t l = 0; l < segment->candidates_size(); ++l) {
-        if (segment->candidate(l).value == normalized_value) {
-          normalized_cand = &segment->candidate(l);
-          pos = l;
-          break;
-        }
-      }
-
-      if (normalized_cand != nullptr) {
-        if (seen.find(normalized_value) == seen.end()) {
-          DCHECK(pos != segment->candidates_size());
-          segment->move_candidate(pos, next_pos);
-          ++next_pos;
-          seen.insert(normalized_value);
-        }
-      } else {
-        // If default character form is different and
-        // is not found in the candidates, make a new
-        // candidate and push it to the top.
-        converter::Candidate* new_candidate =
-            segment->insert_candidate(next_pos);
-        DCHECK(new_candidate);
-
-        *new_candidate = *candidate;  // copy candidate
-        new_candidate->value = normalized_value;
-        CharacterFormManager::GetCharacterFormManager()
-            ->ConvertConversionString(candidate->content_value,
-                                      &(new_candidate->content_value));
-        // Update description so it matches candidate's current value.
-        // This fix addresses Bug #3493644.
-        // (Wrong character width annotation after learning alphabet)
-        new_candidate->description.clear();
-        VariantsRewriter::SetDescriptionForCandidate(*pos_matcher_,
-                                                     new_candidate);
-        ++next_pos;
-        seen.insert(normalized_value);
-      }
-    } else {
-      if (seen.find(candidate->value) == seen.end()) {
-        segment->move_candidate(old_position, next_pos);
-        ++next_pos;
-        seen.insert(candidate->value);
-      }
+    const std::string seen_key =
+        (candidate->attributes & converter::Attribute::NO_VARIANTS_EXPANSION)
+            ? candidate->value
+            : NormalizeValue(candidate->value);
+    if (seen.insert(seen_key).second) {
+      segment->move_candidate(old_position, next_pos);
+      ++next_pos;
     }
   }
   return true;
@@ -470,45 +429,75 @@ UserSegmentHistoryRewriter::Score UserSegmentHistoryRewriter::GetScore(
   const uint32_t unigram_weight = (segments_size == 1) ? 36 : 6;
   const uint32_t single_weight = (segments_size == 1) ? 90 : 15;
 
+  // Ablation gates. Each group is skipped at reference time only, so the
+  // storage content is independent of the mode.
+  const bool use_trigram = !IsModeEnabled(request, DISABLE_TRIGRAM_FEATURES);
+  const bool use_bigram = !IsModeEnabled(request, DISABLE_BIGRAM_FEATURES);
+  const bool use_single = !IsModeEnabled(request, DISABLE_SINGLE_FEATURE);
+  const bool use_unigram = !IsModeEnabled(request, DISABLE_UNIGRAM_FEATURE);
+  const bool use_number = !IsModeEnabled(request, DISABLE_NUMBER_FEATURES);
+  const bool use_content_word =
+      !IsModeEnabled(request, DISABLE_CONTENT_WORD_FEATURES);
+
   Score score = {0, 0};
   FeatureKey fkey(segments, *pos_matcher_, segment_index);
-  score.Update(Fetch(fkey.LeftRight(all_key, all_value), trigram_weight));
-  score.Update(Fetch(fkey.LeftLeft(all_key, all_value), trigram_weight));
-  score.Update(Fetch(fkey.RightRight(all_key, all_value), trigram_weight));
-  score.Update(Fetch(fkey.Left(all_key, all_value), bigram_weight));
-  score.Update(Fetch(fkey.Right(all_key, all_value), bigram_weight));
-  score.Update(Fetch(fkey.Single(all_key, all_value), single_weight));
-  score.Update(
-      Fetch(fkey.LeftNumber(content_key, content_value), bigram_number_weight));
-  score.Update(Fetch(fkey.RightNumber(content_key, content_value),
-                     bigram_number_weight));
+  if (use_trigram) {
+    score.Update(Fetch(fkey.LeftRight(all_key, all_value), trigram_weight));
+    score.Update(Fetch(fkey.LeftLeft(all_key, all_value), trigram_weight));
+    score.Update(Fetch(fkey.RightRight(all_key, all_value), trigram_weight));
+  }
+  if (use_bigram) {
+    score.Update(Fetch(fkey.Left(all_key, all_value), bigram_weight));
+    score.Update(Fetch(fkey.Right(all_key, all_value), bigram_weight));
+  }
+  if (use_single) {
+    score.Update(Fetch(fkey.Single(all_key, all_value), single_weight));
+  }
+  if (use_number) {
+    // Note: LN/RN are looked up with (content_key, content_value) even in this
+    // block (existing behavior), so they are controlled only by
+    // DISABLE_NUMBER_FEATURES, not by DISABLE_CONTENT_WORD_FEATURES.
+    score.Update(Fetch(fkey.LeftNumber(content_key, content_value),
+                       bigram_number_weight));
+    score.Update(Fetch(fkey.RightNumber(content_key, content_value),
+                       bigram_number_weight));
+  }
 
   const bool is_replaceable = Replaceable(request, top_candidate, candidate);
-  if (!context_sensitive && is_replaceable) {
+  if (use_unigram && !context_sensitive && is_replaceable) {
     score.Update(Fetch(fkey.Current(all_key, all_value), unigram_weight));
   }
 
-  if (!is_replaceable) {
+  if (!is_replaceable || !use_content_word) {
     return score;
   }
 
-  score.Update(
-      Fetch(fkey.LeftRight(content_key, content_value), trigram_weight / 2));
-  score.Update(
-      Fetch(fkey.LeftLeft(content_key, content_value), trigram_weight / 2));
-  score.Update(
-      Fetch(fkey.RightRight(content_key, content_value), trigram_weight / 2));
-  score.Update(Fetch(fkey.Left(content_key, content_value), bigram_weight / 2));
-  score.Update(
-      Fetch(fkey.Right(content_key, content_value), bigram_weight / 2));
-  score.Update(
-      Fetch(fkey.Single(content_key, content_value), single_weight / 2));
-  score.Update(Fetch(fkey.LeftNumber(content_key, content_value),
-                     bigram_number_weight / 2));
-  score.Update(Fetch(fkey.RightNumber(content_key, content_value),
-                     bigram_number_weight / 2));
+  if (use_trigram) {
+    score.Update(
+        Fetch(fkey.LeftRight(content_key, content_value), trigram_weight / 2));
+    score.Update(
+        Fetch(fkey.LeftLeft(content_key, content_value), trigram_weight / 2));
+    score.Update(
+        Fetch(fkey.RightRight(content_key, content_value), trigram_weight / 2));
+  }
+  if (use_bigram) {
+    score.Update(
+        Fetch(fkey.Left(content_key, content_value), bigram_weight / 2));
+    score.Update(
+        Fetch(fkey.Right(content_key, content_value), bigram_weight / 2));
+  }
+  if (use_single) {
+    score.Update(
+        Fetch(fkey.Single(content_key, content_value), single_weight / 2));
+  }
+  if (use_number) {
+    score.Update(Fetch(fkey.LeftNumber(content_key, content_value),
+                       bigram_number_weight / 2));
+    score.Update(Fetch(fkey.RightNumber(content_key, content_value),
+                       bigram_number_weight / 2));
+  }
 
-  if (!context_sensitive) {
+  if (use_unigram && !context_sensitive) {
     score.Update(
         Fetch(fkey.Current(content_key, content_value), unigram_weight / 2));
   }
@@ -603,6 +592,9 @@ void UserSegmentHistoryRewriter::RememberFirstCandidate(
   }
 
   // learn CloseBracket when OpenBracket is fixed.
+  if (IsModeEnabled(request, DISABLE_CLOSE_BRACKET_LEARNING)) {
+    return;
+  }
   absl::string_view close_bracket_key;
   absl::string_view close_bracket_value;
   if (Util::IsOpenBracket(content_key, &close_bracket_key) &&
@@ -723,7 +715,7 @@ void UserSegmentHistoryRewriter::Finish(const ConversionRequest& request,
     if (IsNumberSegment(segment)) {
       continue;
     }
-    InsertTriggerKey(segment);
+    InsertTriggerKey(request, segment);
     RememberFirstCandidate(request, target_segments, i, revert_entries);
   }
 
@@ -782,7 +774,8 @@ bool UserSegmentHistoryRewriter::ShouldRewrite(
   return *max_candidates_size > 0;
 }
 
-void UserSegmentHistoryRewriter::InsertTriggerKey(const Segment& segment) {
+void UserSegmentHistoryRewriter::InsertTriggerKey(
+    const ConversionRequest& request, const Segment& segment) {
   if (!(segment.candidate(0).attributes & converter::Attribute::RERANKED)) {
     MOZC_VLOG(2) << "InsertTriggerKey is skipped";
     return;
@@ -804,6 +797,9 @@ void UserSegmentHistoryRewriter::InsertTriggerKey(const Segment& segment) {
                      reinterpret_cast<const char*>(&v));
   }
 
+  if (IsModeEnabled(request, DISABLE_CLOSE_BRACKET_LEARNING)) {
+    return;
+  }
   absl::string_view close_bracket_key;
   if (Util::IsOpenBracket(segment.key(), &close_bracket_key)) {
     const std::string key{close_bracket_key.data(), close_bracket_key.size()};
@@ -821,6 +817,15 @@ bool UserSegmentHistoryRewriter::Rewrite(const ConversionRequest& request,
     MOZC_VLOG(2) << "history_learning_level is NO_HISTORY";
     return false;
   }
+
+  if (request.options().used_in_predictor_realtime_conversion &&
+      IsModeEnabled(request, DISABLE_IN_REALTIME_DECODER)) {
+    MOZC_VLOG(2) << "disabled in realtime decoder";
+    return false;
+  }
+
+  const bool use_meta_candidates =
+      !IsModeEnabled(request, DISABLE_META_CANDIDATE_SCORING);
 
   // set BEST_CANDIDATE marker in advance
   for (Segment& segment : *segments) {
@@ -860,15 +865,15 @@ bool UserSegmentHistoryRewriter::Rewrite(const ConversionRequest& request,
 
     // for each all candidates expanded
     std::vector<ScoreCandidate> scores;
-    for (size_t l = 0;
-         l < segment->candidates_size() + segment->meta_candidates_size();
-         ++l) {
-      int j = static_cast<int>(l);
-      if (j >= static_cast<int>(segment->candidates_size())) {
-        j -= static_cast<int>(segment->candidates_size() +
-                              transliteration::NUM_T13N_TYPES);
+    for (size_t l = 0; l < segment->candidates_size(); ++l) {
+      const Score score = GetScore(request, *segments, i, l);
+      if (score.score > 0) {
+        scores.emplace_back(score, &segment->candidate(l));
       }
-
+    }
+    for (size_t k = 0;
+         use_meta_candidates && k < segment->meta_candidates_size(); ++k) {
+      const int j = -static_cast<int>(k) - 1;
       const Score score = GetScore(request, *segments, i, j);
       if (score.score > 0) {
         scores.emplace_back(score, &segment->candidate(j));
@@ -879,9 +884,8 @@ bool UserSegmentHistoryRewriter::Rewrite(const ConversionRequest& request,
       continue;
     }
 
-    std::stable_sort(scores.begin(), scores.end(),
-                     std::greater<ScoreCandidate>());
-    modified |= SortCandidates(scores, segment);
+    absl::c_stable_sort(scores, std::greater<ScoreCandidate>());
+    modified |= SortCandidates(request, scores, segment);
     if (!(segment->candidate(0).attributes &
           converter::Attribute::BEST_CANDIDATE)) {
       segment->mutable_candidate(0)->attributes |=

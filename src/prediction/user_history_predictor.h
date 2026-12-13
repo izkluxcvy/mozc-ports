@@ -70,8 +70,7 @@ class UserHistoryPredictor : public PredictorInterface {
 
   std::vector<Result> Predict(const ConversionRequest& request) const override;
 
-  // TODO(taku): Make it a virtual method of PredictorInterface.
-  std::vector<Result> Convert(const ConversionRequest& request) const;
+  std::vector<Result> Convert(const ConversionRequest& request) const override;
 
   // Hook(s) for all mutable operations.
   void Finish(const ConversionRequest& request,
@@ -91,9 +90,6 @@ class UserHistoryPredictor : public PredictorInterface {
 
   // Clears LRU data.
   bool ClearAllHistory() override;
-
-  // Clears unused data.
-  bool ClearUnusedHistory() override;
 
   // Clears a specific history entry.
   bool ClearHistoryEntry(absl::string_view key,
@@ -177,7 +173,7 @@ class UserHistoryPredictor : public PredictorInterface {
     BIGRAM_BOOST = 1,
 
     // Needs to populate spelling correction information from Entry to Result.
-    SPELLING_CORRECTION = 2,
+    READING_CORRECTION = 2,
 
     // This candidate should be placed below the default top candidate.
     // Its confidence score is low.

@@ -45,8 +45,8 @@
 #include "absl/status/statusor.h"
 #include "absl/strings/string_view.h"
 #include "absl/time/time.h"
-#include "base/clock.h"
 #include "base/clock_mock.h"
+#include "base/port.h"
 #include "config/config_handler.h"
 #include "data_manager/data_manager.h"
 #include "data_manager/testing/mock_data_manager.h"
@@ -56,8 +56,8 @@
 #include "engine/mock_data_engine_factory.h"
 #include "protocol/commands.pb.h"
 #include "protocol/config.pb.h"
+#include "protocol/engine_builder.pb.h"
 #include "session/keymap.h"
-#include "session/session_handler.h"
 #include "session/session_handler_test_util.h"
 #include "testing/gmock.h"
 #include "testing/gunit.h"
@@ -70,6 +70,14 @@ ABSL_DECLARE_FLAG(int32_t, last_command_timeout);
 ABSL_DECLARE_FLAG(int32_t, last_create_session_timeout);
 
 namespace mozc {
+
+class EngineReloadAccessorTestPeer : public testing::TestPeer<SessionHandler> {
+ public:
+  explicit EngineReloadAccessorTestPeer(SessionHandler& handler)
+      : testing::TestPeer<SessionHandler>(handler) {}
+
+  PEER_METHOD(IsEngineReloadPathAllowed);
+};
 
 class KeyMapManagerAccessorTestPeer : public testing::TestPeer<SessionHandler> {
  public:
@@ -168,16 +176,10 @@ class SessionHandlerTest : public SessionHandlerTestBase {
 
   void SetUp() override {
     SessionHandlerTestBase::SetUp();
-    Clock::SetClockForUnitTest(nullptr);
 
     std::unique_ptr<Engine> engine = Engine::CreateEngine();
     engine->SetAlwaysWaitForTesting(true);
     handler_ = std::make_unique<SessionHandler>(std::move(engine));
-  }
-
-  void TearDown() override {
-    Clock::SetClockForUnitTest(nullptr);
-    SessionHandlerTestBase::TearDown();
   }
 
   void ClearState() override {
@@ -205,11 +207,9 @@ class SessionHandlerTest : public SessionHandlerTestBase {
 };
 
 TEST_F(SessionHandlerTest, MaxSessionSizeTest) {
-  uint32_t expected_session_created_num = 0;
   const int32_t interval_time = 10;  // 10 sec
   absl::SetFlag(&FLAGS_create_session_min_interval, interval_time);
-  ClockMock clock(absl::FromUnixSeconds(1000));
-  Clock::SetClockForUnitTest(&clock);
+  ScopedClockMock clock(absl::FromUnixSeconds(1000));
 
   // The oldest item is removed
   const size_t session_size = 3;
@@ -222,9 +222,8 @@ TEST_F(SessionHandlerTest, MaxSessionSizeTest) {
     for (size_t i = 0; i <= session_size; ++i) {
       uint64_t id = 0;
       EXPECT_TRUE(CreateSession(handler, &id));
-      ++expected_session_created_num;
       ids.push_back(id);
-      clock.Advance(absl::Seconds(interval_time));
+      clock->Advance(absl::Seconds(interval_time));
     }
 
     for (int i = static_cast<int>(ids.size() - 1); i >= 0; --i) {
@@ -245,9 +244,8 @@ TEST_F(SessionHandlerTest, MaxSessionSizeTest) {
     for (size_t i = 0; i < session_size; ++i) {
       uint64_t id = 0;
       EXPECT_TRUE(CreateSession(handler, &id));
-      ++expected_session_created_num;
       ids.push_back(id);
-      clock.Advance(absl::Seconds(interval_time));
+      clock->Advance(absl::Seconds(interval_time));
     }
 
     absl::BitGen urbg;
@@ -260,13 +258,10 @@ TEST_F(SessionHandlerTest, MaxSessionSizeTest) {
     // Create new session
     uint64_t id = 0;
     EXPECT_TRUE(CreateSession(handler, &id));
-    ++expected_session_created_num;
 
     // the oldest id no longer exists
     EXPECT_FALSE(IsGoodSession(handler, oldest_id));
   }
-
-  Clock::SetClockForUnitTest(nullptr);
 }
 
 TEST_F(SessionHandlerTest, CreateSession_ConfigTest) {
@@ -312,8 +307,7 @@ TEST_F(SessionHandlerTest, CreateSessionMinIntervalTest) {
   constexpr absl::Duration kIntervalTime = absl::Seconds(10);
   absl::SetFlag(&FLAGS_create_session_min_interval,
                 absl::ToInt64Seconds(kIntervalTime));
-  ClockMock clock(absl::FromUnixSeconds(1000));
-  Clock::SetClockForUnitTest(&clock);
+  ScopedClockMock clock(absl::FromUnixSeconds(1000));
 
   SessionHandler handler(CreateMockDataEngine());
 
@@ -321,19 +315,16 @@ TEST_F(SessionHandlerTest, CreateSessionMinIntervalTest) {
   EXPECT_TRUE(CreateSession(handler, &id));
   EXPECT_FALSE(CreateSession(handler, &id));
 
-  clock.Advance(kIntervalTime - absl::Seconds(1));
+  clock->Advance(kIntervalTime - absl::Seconds(1));
   EXPECT_FALSE(CreateSession(handler, &id));
 
-  clock.Advance(absl::Seconds(1));
+  clock->Advance(absl::Seconds(1));
   EXPECT_TRUE(CreateSession(handler, &id));
-
-  Clock::SetClockForUnitTest(nullptr);
 }
 
 TEST_F(SessionHandlerTest, CreateSessionNegativeIntervalTest) {
   absl::SetFlag(&FLAGS_create_session_min_interval, 0);
-  ClockMock clock(absl::FromTimeT(1000));
-  Clock::SetClockForUnitTest(&clock);
+  ScopedClockMock clock(absl::FromTimeT(1000));
 
   SessionHandler handler(CreateMockDataEngine());
 
@@ -341,38 +332,32 @@ TEST_F(SessionHandlerTest, CreateSessionNegativeIntervalTest) {
   EXPECT_TRUE(CreateSession(handler, &id));
 
   // A user can modify their system clock.
-  clock.Advance(-absl::Seconds(1));
+  clock->Advance(-absl::Seconds(1));
   EXPECT_TRUE(CreateSession(handler, &id));
-
-  Clock::SetClockForUnitTest(nullptr);
 }
 
 TEST_F(SessionHandlerTest, LastCreateSessionTimeoutTest) {
   constexpr absl::Duration kTimeout = absl::Seconds(10);
   absl::SetFlag(&FLAGS_last_create_session_timeout,
                 absl::ToInt64Seconds(kTimeout));
-  ClockMock clock(absl::FromUnixSeconds(1000));
-  Clock::SetClockForUnitTest(&clock);
+  ScopedClockMock clock(absl::FromUnixSeconds(1000));
 
   SessionHandler handler(CreateMockDataEngine());
 
   uint64_t id = 0;
   EXPECT_TRUE(CreateSession(handler, &id));
 
-  clock.Advance(kTimeout);
+  clock->Advance(kTimeout);
   EXPECT_TRUE(CleanUp(handler, id));
 
   // the session is removed by server
   EXPECT_FALSE(IsGoodSession(handler, id));
-
-  Clock::SetClockForUnitTest(nullptr);
 }
 
 TEST_F(SessionHandlerTest, LastCommandTimeoutTest) {
   const int32_t timeout = 10;  // 10 sec
   absl::SetFlag(&FLAGS_last_command_timeout, timeout);
-  ClockMock clock(absl::FromUnixSeconds(1000));
-  Clock::SetClockForUnitTest(&clock);
+  ScopedClockMock clock(absl::FromUnixSeconds(1000));
 
   SessionHandler handler(CreateMockDataEngine());
 
@@ -382,11 +367,9 @@ TEST_F(SessionHandlerTest, LastCommandTimeoutTest) {
   EXPECT_TRUE(CleanUp(handler, id));
   EXPECT_TRUE(IsGoodSession(handler, id));
 
-  clock.Advance(absl::Seconds(timeout));
+  clock->Advance(absl::Seconds(timeout));
   EXPECT_TRUE(CleanUp(handler, id));
   EXPECT_FALSE(IsGoodSession(handler, id));
-
-  Clock::SetClockForUnitTest(nullptr);
 }
 
 TEST_F(SessionHandlerTest, ShutdownTest) {
@@ -437,15 +420,6 @@ TEST_F(SessionHandlerTest, ClearHistoryTest) {
     EXPECT_TRUE(handler.EvalCommand(&command));
     EXPECT_EQ(command.output().id(), session_id);
   }
-
-  {
-    commands::Command command;
-    commands::Input* input = command.mutable_input();
-    input->set_id(session_id);
-    input->set_type(commands::Input::CLEAR_UNUSED_USER_PREDICTION);
-    EXPECT_TRUE(handler.EvalCommand(&command));
-    EXPECT_EQ(command.output().id(), session_id);
-  }
 }
 
 TEST_F(SessionHandlerTest, ElapsedTimeTest) {
@@ -453,10 +427,8 @@ TEST_F(SessionHandlerTest, ElapsedTimeTest) {
 
   uint64_t id = 0;
 
-  ClockMock clock(absl::FromUnixSeconds(1000));
-  Clock::SetClockForUnitTest(&clock);
+  ScopedClockMock clock(absl::FromUnixSeconds(1000));
   EXPECT_TRUE(CreateSession(handler, &id));
-  Clock::SetClockForUnitTest(nullptr);
 }
 
 TEST_F(SessionHandlerTest, ConfigTest) {
@@ -632,6 +604,8 @@ TEST_F(SessionHandlerTest, SyncDataTest) {
 
 // Tests the interaction with DataLoader for successful Engine reload event.
 TEST_F(SessionHandlerTest, EngineReloadSuccessfulScenarioTest) {
+  handler_->SetAllowedEngineReloadPaths(
+      {SessionHandler::kAllowAllEngineReloadPaths});
   ASSERT_EQ(SendMockEngineReloadRequest(*handler_, mock_request_),
             EngineReloadResponse::ACCEPTED);
 
@@ -661,6 +635,8 @@ TEST_F(SessionHandlerTest, EngineReloadSuccessfulScenarioTest) {
 
 // Tests situations to handle multiple new requests.
 TEST_F(SessionHandlerTest, EngineUpdateSuccessfulScenarioTest) {
+  handler_->SetAllowedEngineReloadPaths(
+      {SessionHandler::kAllowAllEngineReloadPaths});
   // engine_id = 1
   ASSERT_EQ(SendMockEngineReloadRequest(*handler_, mock_request_),
             EngineReloadResponse::ACCEPTED);
@@ -682,6 +658,8 @@ TEST_F(SessionHandlerTest, EngineUpdateSuccessfulScenarioTest) {
 // Tests the interaction with DataLoader in the situation where requested data
 // is broken.
 TEST_F(SessionHandlerTest, EngineReloadInvalidDataTest) {
+  handler_->SetAllowedEngineReloadPaths(
+      {SessionHandler::kAllowAllEngineReloadPaths});
   const absl::string_view initial_version = handler_->GetDataVersion();
 
   ASSERT_EQ(SendMockEngineReloadRequest(*handler_, invalid_path_request_),
@@ -712,6 +690,8 @@ TEST_F(SessionHandlerTest, EngineReloadInvalidDataTest) {
 
 // Tests the rollback scenario
 TEST_F(SessionHandlerTest, EngineRollbackDataTest) {
+  handler_->SetAllowedEngineReloadPaths(
+      {SessionHandler::kAllowAllEngineReloadPaths});
   // Sends multiple requests three times.
   ASSERT_EQ(SendMockEngineReloadRequest(*handler_, mock_request_),
             EngineReloadResponse::ACCEPTED);
@@ -735,6 +715,8 @@ TEST_F(SessionHandlerTest, EngineRollbackDataTest) {
 // Tests the interaction with DataLoader in the situation where
 // sessions exist in create session event.
 TEST_F(SessionHandlerTest, EngineReloadSessionExistsTest) {
+  handler_->SetAllowedEngineReloadPaths(
+      {SessionHandler::kAllowAllEngineReloadPaths});
   const absl::string_view initial_version = handler_->engine().GetDataVersion();
 
   const EngineInterface* old_engine_ptr = &(handler_->engine());
@@ -790,6 +772,8 @@ TEST_F(SessionHandlerTest, ReloadFromMinimalEngine) {
       .WillRepeatedly(Return(data_version));
 
   SessionHandler handler(std::move(engine));
+  handler.SetAllowedEngineReloadPaths(
+      {SessionHandler::kAllowAllEngineReloadPaths});
   EXPECT_NE(handler.GetDataVersion(), mock_version_);
 
   ASSERT_EQ(SendMockEngineReloadRequest(handler, mock_request_),
@@ -799,6 +783,237 @@ TEST_F(SessionHandlerTest, ReloadFromMinimalEngine) {
   uint64_t id = 0;
   ASSERT_TRUE(CreateSession(handler, &id));
   EXPECT_EQ(handler.GetDataVersion(), mock_version_);
+}
+
+namespace {
+class ReloadMockEngine : public MockEngine {
+ public:
+  MOCK_METHOD(bool, SendEngineReloadRequest,
+              (const EngineReloadRequest& request), (override));
+  MOCK_METHOD(bool, SendSupplementalModelReloadRequest,
+              (const EngineReloadRequest& request), (override));
+};
+}  // namespace
+
+TEST_F(SessionHandlerTest, EngineReloadDefaultPlatformBehavior) {
+  auto engine = std::make_unique<::testing::StrictMock<ReloadMockEngine>>();
+  constexpr bool kAllowsReloadByDefault = port::IsAndroid() || port::IsIos();
+  if constexpr (kAllowsReloadByDefault) {
+    EXPECT_CALL(*engine, SendEngineReloadRequest(::testing::Property(
+                             &EngineReloadRequest::file_path,
+                             mock_request_.file_path())))
+        .WillOnce(Return(true));
+    EXPECT_CALL(*engine, SendSupplementalModelReloadRequest(::testing::Property(
+                             &EngineReloadRequest::file_path,
+                             mock_request_.file_path())))
+        .WillOnce(Return(true));
+  } else {
+    EXPECT_CALL(*engine, SendEngineReloadRequest).Times(0);
+    EXPECT_CALL(*engine, SendSupplementalModelReloadRequest).Times(0);
+  }
+
+  SessionHandler handler(std::move(engine));
+  EXPECT_EQ(EngineReloadAccessorTestPeer(handler).IsEngineReloadPathAllowed(
+                mock_request_.file_path()),
+            kAllowsReloadByDefault);
+
+  commands::Command reload_command;
+  reload_command.mutable_input()->set_id(42);
+  reload_command.mutable_input()->set_type(
+      commands::Input::SEND_ENGINE_RELOAD_REQUEST);
+  *reload_command.mutable_input()->mutable_engine_reload_request() =
+      mock_request_;
+  EXPECT_TRUE(handler.EvalCommand(&reload_command));
+  EXPECT_EQ(reload_command.output().id(), 42);
+  if constexpr (kAllowsReloadByDefault) {
+    EXPECT_EQ(reload_command.output().engine_reload_response().status(),
+              EngineReloadResponse::ACCEPTED);
+  } else {
+    EXPECT_FALSE(reload_command.output().has_error_code());
+    EXPECT_FALSE(reload_command.output().has_engine_reload_response());
+  }
+
+  commands::Command supplemental_command;
+  supplemental_command.mutable_input()->set_id(99);
+  supplemental_command.mutable_input()->set_type(
+      commands::Input::RELOAD_SUPPLEMENTAL_MODEL);
+  *supplemental_command.mutable_input()->mutable_engine_reload_request() =
+      mock_request_;
+  EXPECT_TRUE(handler.EvalCommand(&supplemental_command));
+  EXPECT_EQ(supplemental_command.output().id(), 99);
+  if constexpr (kAllowsReloadByDefault) {
+    EXPECT_EQ(supplemental_command.output().engine_reload_response().status(),
+              EngineReloadResponse::ACCEPTED);
+  } else {
+    EXPECT_FALSE(supplemental_command.output().has_error_code());
+    EXPECT_FALSE(supplemental_command.output().has_engine_reload_response());
+  }
+}
+
+TEST_F(SessionHandlerTest, EngineReloadPathValidationAndErrorHandling) {
+  auto engine = std::make_unique<::testing::StrictMock<ReloadMockEngine>>();
+  ReloadMockEngine* engine_ptr = engine.get();
+  SessionHandler handler(std::move(engine));
+
+  // Missing engine_reload_request fails before path checking.
+  commands::Command missing_reload;
+  missing_reload.mutable_input()->set_id(10);
+  missing_reload.mutable_input()->set_type(
+      commands::Input::SEND_ENGINE_RELOAD_REQUEST);
+  EXPECT_TRUE(handler.EvalCommand(&missing_reload));
+  EXPECT_EQ(missing_reload.output().id(), 0);
+  EXPECT_EQ(missing_reload.output().error_code(),
+            commands::Output::SESSION_FAILURE);
+
+  commands::Command missing_supplemental;
+  missing_supplemental.mutable_input()->set_id(11);
+  missing_supplemental.mutable_input()->set_type(
+      commands::Input::RELOAD_SUPPLEMENTAL_MODEL);
+  EXPECT_TRUE(handler.EvalCommand(&missing_supplemental));
+  EXPECT_EQ(missing_supplemental.output().id(), 0);
+  EXPECT_EQ(missing_supplemental.output().error_code(),
+            commands::Output::SESSION_FAILURE);
+
+  // Empty allow-list makes reload requests no-ops without invoking
+  // EngineInterface.
+  handler.SetAllowedEngineReloadPaths({});
+  EXPECT_FALSE(EngineReloadAccessorTestPeer(handler).IsEngineReloadPathAllowed(
+      mock_request_.file_path()));
+
+  commands::Command rejected_reload;
+  rejected_reload.mutable_input()->set_id(12);
+  rejected_reload.mutable_input()->set_type(
+      commands::Input::SEND_ENGINE_RELOAD_REQUEST);
+  *rejected_reload.mutable_input()->mutable_engine_reload_request() =
+      mock_request_;
+  EXPECT_TRUE(handler.EvalCommand(&rejected_reload));
+  EXPECT_EQ(rejected_reload.output().id(), 12);
+  EXPECT_FALSE(rejected_reload.output().has_error_code());
+  EXPECT_FALSE(rejected_reload.output().has_engine_reload_response());
+
+  commands::Command rejected_supplemental;
+  rejected_supplemental.mutable_input()->set_id(13);
+  rejected_supplemental.mutable_input()->set_type(
+      commands::Input::RELOAD_SUPPLEMENTAL_MODEL);
+  *rejected_supplemental.mutable_input()->mutable_engine_reload_request() =
+      mock_request_;
+  EXPECT_TRUE(handler.EvalCommand(&rejected_supplemental));
+  EXPECT_EQ(rejected_supplemental.output().id(), 13);
+  EXPECT_FALSE(rejected_supplemental.output().has_error_code());
+  EXPECT_FALSE(rejected_supplemental.output().has_engine_reload_response());
+
+  // Specific allowed paths accept only matching paths and reject others.
+  handler.SetAllowedEngineReloadPaths({mock_request_.file_path()});
+  EXPECT_TRUE(EngineReloadAccessorTestPeer(handler).IsEngineReloadPathAllowed(
+      mock_request_.file_path()));
+  EXPECT_FALSE(EngineReloadAccessorTestPeer(handler).IsEngineReloadPathAllowed(
+      "disallowed_path"));
+
+  commands::Command unallowed_path_command;
+  unallowed_path_command.mutable_input()->set_id(14);
+  unallowed_path_command.mutable_input()->set_type(
+      commands::Input::SEND_ENGINE_RELOAD_REQUEST);
+  unallowed_path_command.mutable_input()
+      ->mutable_engine_reload_request()
+      ->set_file_path("disallowed_path");
+  EXPECT_TRUE(handler.EvalCommand(&unallowed_path_command));
+  EXPECT_EQ(unallowed_path_command.output().id(), 14);
+  EXPECT_FALSE(unallowed_path_command.output().has_error_code());
+  EXPECT_FALSE(unallowed_path_command.output().has_engine_reload_response());
+
+  EXPECT_CALL(*engine_ptr,
+              SendEngineReloadRequest(::testing::Property(
+                  &EngineReloadRequest::file_path, mock_request_.file_path())))
+      .WillOnce(Return(true))
+      .WillOnce(Return(false));
+  EXPECT_CALL(*engine_ptr,
+              SendSupplementalModelReloadRequest(::testing::Property(
+                  &EngineReloadRequest::file_path, mock_request_.file_path())))
+      .WillOnce(Return(true))
+      .WillOnce(Return(false));
+
+  commands::Command accepted_reload;
+  accepted_reload.mutable_input()->set_id(20);
+  accepted_reload.mutable_input()->set_type(
+      commands::Input::SEND_ENGINE_RELOAD_REQUEST);
+  *accepted_reload.mutable_input()->mutable_engine_reload_request() =
+      mock_request_;
+  EXPECT_TRUE(handler.EvalCommand(&accepted_reload));
+  EXPECT_EQ(accepted_reload.output().id(), 20);
+  EXPECT_EQ(accepted_reload.output().engine_reload_response().status(),
+            EngineReloadResponse::ACCEPTED);
+
+  commands::Command failed_reload = accepted_reload;
+  failed_reload.mutable_output()->Clear();
+  EXPECT_TRUE(handler.EvalCommand(&failed_reload));
+  EXPECT_EQ(failed_reload.output().id(), 0);
+  EXPECT_EQ(failed_reload.output().error_code(),
+            commands::Output::SESSION_FAILURE);
+
+  commands::Command accepted_supplemental;
+  accepted_supplemental.mutable_input()->set_id(21);
+  accepted_supplemental.mutable_input()->set_type(
+      commands::Input::RELOAD_SUPPLEMENTAL_MODEL);
+  *accepted_supplemental.mutable_input()->mutable_engine_reload_request() =
+      mock_request_;
+  EXPECT_TRUE(handler.EvalCommand(&accepted_supplemental));
+  EXPECT_EQ(accepted_supplemental.output().id(), 21);
+  EXPECT_EQ(accepted_supplemental.output().engine_reload_response().status(),
+            EngineReloadResponse::ACCEPTED);
+
+  commands::Command failed_supplemental = accepted_supplemental;
+  failed_supplemental.mutable_output()->Clear();
+  EXPECT_TRUE(handler.EvalCommand(&failed_supplemental));
+  EXPECT_EQ(failed_supplemental.output().id(), 0);
+  EXPECT_EQ(failed_supplemental.output().error_code(),
+            commands::Output::SESSION_FAILURE);
+
+  // Replacing allowed paths clears previously allowed entries.
+  handler.SetAllowedEngineReloadPaths({"other_allowed_path"});
+  EXPECT_FALSE(EngineReloadAccessorTestPeer(handler).IsEngineReloadPathAllowed(
+      mock_request_.file_path()));
+  EXPECT_TRUE(EngineReloadAccessorTestPeer(handler).IsEngineReloadPathAllowed(
+      "other_allowed_path"));
+
+  // Wildcard kAllowAllEngineReloadPaths allows any path.
+  handler.SetAllowedEngineReloadPaths(
+      {SessionHandler::kAllowAllEngineReloadPaths});
+  EXPECT_TRUE(EngineReloadAccessorTestPeer(handler).IsEngineReloadPathAllowed(
+      mock_request_.file_path()));
+  EXPECT_TRUE(EngineReloadAccessorTestPeer(handler).IsEngineReloadPathAllowed(
+      "arbitrary_path"));
+}
+
+TEST_F(SessionHandlerTest, AddUserHistory) {
+  auto engine = std::make_unique<MockEngine>();
+  EXPECT_CALL(*engine, AddUserHistory("とうきょう", "東京"))
+      .WillOnce(Return(true));
+  EXPECT_CALL(*engine, Reload()).WillRepeatedly(Return(true));
+
+  SessionHandler handler(std::move(engine));
+
+  commands::Command add_command;
+  add_command.mutable_input()->set_type(commands::Input::ADD_USER_HISTORY);
+  add_command.mutable_input()->mutable_user_history_data()->set_key(
+      "とうきょう");
+  add_command.mutable_input()->mutable_user_history_data()->set_value("東京");
+  EXPECT_TRUE(handler.EvalCommand(&add_command));
+  EXPECT_EQ(add_command.output().error_code(),
+            commands::Output::SESSION_SUCCESS);
+
+  // When history_learning_level is NO_HISTORY, AddUserHistory is rejected.
+  commands::Command config_command;
+  config_command.mutable_input()->set_type(commands::Input::SET_CONFIG);
+  config::Config config;
+  config::ConfigHandler::GetDefaultConfig(&config);
+  config.set_history_learning_level(config::Config::NO_HISTORY);
+  *config_command.mutable_input()->mutable_config() = config;
+  EXPECT_TRUE(handler.EvalCommand(&config_command));
+
+  add_command.mutable_output()->Clear();
+  EXPECT_TRUE(handler.EvalCommand(&add_command));
+  EXPECT_EQ(add_command.output().error_code(),
+            commands::Output::SESSION_FAILURE);
 }
 
 }  // namespace mozc

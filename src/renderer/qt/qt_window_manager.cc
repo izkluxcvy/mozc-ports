@@ -59,6 +59,15 @@ constexpr int kColumn3Width = 6;
 // TODO: b/519413639 - This hardcoded value is different from textproto (300).
 constexpr int kInfolistWidth = 520;
 
+// Item data roles of the cells in the candidate rows.
+enum CandidateItemRole {
+  // True when an infolist entry is available for the candidate of the row.
+  // Set only on the cells in the infolist indicator column.
+  kHasInformationRole = Qt::UserRole,
+  // True when the row is focused.
+  kIsFocusedRole,
+};
+
 QString QStr(absl::string_view str) {
   return QString::fromUtf8(str.data(), str.size());
 }
@@ -73,12 +82,23 @@ QBrush QBrushFromColor(const RendererStyle::RGBAColor& rgba) {
 
 }  // namespace
 
-void FooterBackgroundDelegate::paint(QPainter* painter,
-                                     const QStyleOptionViewItem& option,
-                                     const QModelIndex& index) const {
+void CandidateTableDelegate::paint(QPainter* painter,
+                                   const QStyleOptionViewItem& option,
+                                   const QModelIndex& index) const {
   // The footer is the last row of the candidate window.
   if (index.row() == index.model()->rowCount() - 1) {
     QRect rect = option.rect;
+
+    // When the window is wider than the sum of the columns (the extra width
+    // reserved for the vertical scroll bar), extend the last cell so that the
+    // footer decorations cover the entire window width, as in the Windows
+    // renderer.
+    if (index.column() == index.model()->columnCount() - 1) {
+      const auto* view = qobject_cast<const QAbstractItemView*>(option.widget);
+      if (view != nullptr) {
+        rect.setRight(view->viewport()->width() - 1);
+      }
+    }
 
     // Separator lines between the main content area and the footer.
     for (int i = 0; i < separator_colors_.size(); ++i) {
@@ -95,11 +115,41 @@ void FooterBackgroundDelegate::paint(QPainter* painter,
     painter->fillRect(rect, gradient);
   }
   QStyledItemDelegate::paint(painter, option, index);
+
+  // The focused row is surrounded by a 1-pixel frame, as in the Windows
+  // renderer. Each cell draws its own part of the frame.
+  if (index.data(kIsFocusedRole).toBool()) {
+    const QRect& rect = option.rect;
+    painter->fillRect(rect.left(), rect.top(), rect.width(), 1,
+                      focused_border_color_);
+    painter->fillRect(rect.left(), rect.bottom(), rect.width(), 1,
+                      focused_border_color_);
+    // The left edge is drawn by the first visible column. Column 0 (shortcut)
+    // can have zero width, in which case QTableView does not paint its cells
+    // and column 1 becomes the leftmost one.
+    const auto* table_view = qobject_cast<const QTableView*>(option.widget);
+    const int first_visible_column =
+        table_view != nullptr ? table_view->columnAt(0) : 0;
+    if (index.column() == first_visible_column) {
+      painter->fillRect(rect.left(), rect.top(), 1, rect.height(),
+                        focused_border_color_);
+    }
+    if (index.column() == index.model()->columnCount() - 1) {
+      painter->fillRect(rect.right(), rect.top(), 1, rect.height(),
+                        focused_border_color_);
+    }
+  }
+
+  // The infolist marker is a vertical bar with margins of 2 pixels on the
+  // top, bottom and right sides of the cell, as in the Windows renderer.
+  if (index.data(kHasInformationRole).toBool()) {
+    painter->fillRect(option.rect.adjusted(0, 2, -2, -2),
+                      infolist_marker_color_);
+  }
 }
 
-QtWindowManager::QtWindowManager() {
-  RendererStyleHandler::GetRendererStyle(&style_);
-}
+QtWindowManager::QtWindowManager()
+    : style_(RendererStyleHandler::GetRendererStyle(color_theme_)) {}
 
 void QtWindowManager::OnClicked(int row, int column) {
   DLOG(INFO) << "OnClicked: (" << row << ", " << column << ")";
@@ -139,10 +189,17 @@ void QtWindowManager::Initialize() {
 
   candidates_ = new QTableWidget();
   initialize_table(candidates_);
-  footer_delegate_ = new FooterBackgroundDelegate(candidates_);
-  candidates_->setItemDelegate(footer_delegate_);
+  candidate_delegate_ = new CandidateTableDelegate(candidates_);
+  candidates_->setItemDelegate(candidate_delegate_);
   QObject::connect(candidates_, &QTableWidget::cellClicked,
                    [&](int row, int col) { OnClicked(row, col); });
+
+  // Visual vertical scroll bar overlaid on the right edge of the candidate
+  // window; see UpdateVScrollBar().
+  vscroll_bar_ = new QWidget(candidates_);
+  vscroll_bar_->setAttribute(Qt::WA_TransparentForMouseEvents);
+  vscroll_bar_->hide();
+  vscroll_indicator_ = new QWidget(vscroll_bar_);
 
   infolist_ = new QTableWidget();
   initialize_table(infolist_);
@@ -181,8 +238,8 @@ void QtWindowManager::ApplyStyleToWidgets() {
     table->setStyleSheet(sheet);
   }
 
-  if (footer_delegate_ != nullptr) {
-    footer_delegate_->SetGradientColors(
+  if (candidate_delegate_ != nullptr) {
+    candidate_delegate_->SetGradientColors(
         QColorFromColor(style_.footer_top_color()),
         QColorFromColor(style_.footer_bottom_color()));
     QList<QColor> separator_colors;
@@ -190,7 +247,84 @@ void QtWindowManager::ApplyStyleToWidgets() {
          style_.footer_border_colors()) {
       separator_colors.append(QColorFromColor(color));
     }
-    footer_delegate_->SetSeparatorColors(std::move(separator_colors));
+    candidate_delegate_->SetSeparatorColors(std::move(separator_colors));
+    candidate_delegate_->SetInfolistMarkerColor(
+        QColorFromColor(style_.scrollbar_indicator_color()));
+    candidate_delegate_->SetFocusedBorderColor(
+        QColorFromColor(style_.focused_border_color()));
+  }
+
+  if (vscroll_bar_ != nullptr) {
+    vscroll_bar_->setStyleSheet(
+        QString("background-color: %1;")
+            .arg(QColorFromColor(style_.scrollbar_background_color()).name()));
+    vscroll_indicator_->setStyleSheet(
+        QString("background-color: %1;")
+            .arg(QColorFromColor(style_.scrollbar_indicator_color()).name()));
+  }
+}
+
+void QtWindowManager::UpdateVScrollBar(
+    const commands::CandidateWindow& candidate_window) {
+  if (vscroll_bar_ == nullptr) {
+    return;
+  }
+  // The scroll bar is shown only when the candidate list consists of more
+  // than one page.
+  if (candidate_window.candidate_size() <= 0 ||
+      candidate_window.candidate_size() >= candidate_window.size()) {
+    vscroll_bar_->hide();
+    return;
+  }
+
+  // The scroll bar covers the right edge of the candidate rows area: inside
+  // the window border and above the footer row.
+  const int border = style_.window_border();
+  const int scrollbar_width = style_.scrollbar_width();
+  const int footer_height = candidates_->rowHeight(candidates_->rowCount() - 1);
+  const int height = candidates_->height() - border * 2 - footer_height;
+  vscroll_bar_->setGeometry(candidates_->width() - border - scrollbar_width,
+                            border, scrollbar_width, height);
+
+  // The indicator represents the range of the currently displayed page in
+  // the whole candidate list, c.f. TableLayout::GetVScrollIndicatorRect().
+  const int begin_index = candidate_window.candidate(0).index();
+  const int end_index =
+      candidate_window.candidate(candidate_window.candidate_size() - 1).index();
+  const float unit = static_cast<float>(height) / candidate_window.size();
+  const float top = unit * begin_index;
+  const float bottom = unit * (end_index + 1);
+  // add 0.5f to round up
+  int rounded_top = static_cast<int>(top + 0.5f);
+  const int rounded_height = std::max(static_cast<int>(bottom - top + 0.5f), 1);
+  if (rounded_top + rounded_height > height) {
+    rounded_top = height - rounded_height;
+  }
+  vscroll_indicator_->setGeometry(0, rounded_top, scrollbar_width,
+                                  rounded_height);
+  vscroll_bar_->show();
+  vscroll_bar_->raise();
+}
+
+void QtWindowManager::SetColorTheme(RendererStyleHandler::ColorTheme theme) {
+  if (theme == color_theme_) {
+    return;
+  }
+  color_theme_ = theme;
+  style_ = RendererStyleHandler::GetRendererStyle(color_theme_);
+  ApplyStyleToWidgets();
+
+  // The table cells still hold the brushes of the previous theme, and they
+  // survive HideAllWindows(). Reset prev_command_ so that the next
+  // UpdateLayout() call takes the full FillCandidateWindow() path instead of
+  // the incremental-highlight path of UpdateCandidateWindow(), even when the
+  // same candidates are rendered again.
+  const commands::RendererCommand last_command = prev_command_;
+  prev_command_.Clear();
+
+  // Repaint the currently visible candidate window with the new colors.
+  if (candidates_ != nullptr && candidates_->isVisible()) {
+    UpdateLayout(last_command);
   }
 }
 
@@ -330,15 +464,23 @@ void FillCandidateHighlight(const commands::CandidateWindow& candidate_window,
     return;
   }
 
-  const bool has_info = candidate_window.candidate(row).has_information_id();
-  const QBrush indicator = QBrushFromColor(style.focused_border_color());
+  // The marker itself is painted by CandidateTableDelegate.
+  table->item(row, 3)->setData(
+      kHasInformationRole,
+      candidate_window.candidate(row).has_information_id());
 
-  if (row == GetFocusedRow(candidate_window)) {
+  // The frame of the focused row is also painted by CandidateTableDelegate.
+  const bool is_focused = (row == GetFocusedRow(candidate_window));
+  for (int column = 0; column < table->columnCount(); ++column) {
+    table->item(row, column)->setData(kIsFocusedRole, is_focused);
+  }
+
+  if (is_focused) {
     const QBrush highlight = QBrushFromColor(style.focused_background_color());
     table->item(row, 0)->setBackground(highlight);
     table->item(row, 1)->setBackground(highlight);
     table->item(row, 2)->setBackground(highlight);
-    table->item(row, 3)->setBackground(has_info ? indicator : highlight);
+    table->item(row, 3)->setBackground(highlight);
     return;
   }
 
@@ -353,7 +495,7 @@ void FillCandidateHighlight(const commands::CandidateWindow& candidate_window,
   }
   table->item(row, 1)->setBackground(background);
   table->item(row, 2)->setBackground(background);
-  table->item(row, 3)->setBackground(has_info ? indicator : background);
+  table->item(row, 3)->setBackground(background);
 }
 
 void FillCandidateWindow(const commands::CandidateWindow& candidate_window,
@@ -362,7 +504,20 @@ void FillCandidateWindow(const commands::CandidateWindow& candidate_window,
   table->clear();
   table->setRowCount(cands_size + 1);  // +1 is for footer.
   table->setColumnCount(4);
-  table->setColumnWidth(0, kColumn0Width);  // shortcut
+  // The shortcut column is shown only when at least one candidate has a
+  // shortcut, following the Windows renderer; e.g. candidates have no
+  // shortcut in the suggestion mode.
+  bool has_shortcut = false;
+  for (const commands::CandidateWindow::Candidate& candidate :
+       candidate_window.candidate()) {
+    if (candidate.has_annotation() &&
+        !candidate.annotation().shortcut().empty()) {
+      has_shortcut = true;
+      break;
+    }
+  }
+  const int column0_width = has_shortcut ? kColumn0Width : 0;
+  table->setColumnWidth(0, column0_width);  // shortcut
   table->setColumnWidth(3, kColumn3Width);  // infolist indicator
 
   int max_width1 = 0;
@@ -410,18 +565,57 @@ void FillCandidateWindow(const commands::CandidateWindow& candidate_window,
     total_height += height;
   }
 
-  // Footer. The background is painted by FooterBackgroundDelegate.
+  // Footer. The background is painted by CandidateTableDelegate.
   for (int i = 0; i < table->columnCount(); ++i) {
     auto footer_item = new QTableWidgetItem();
     table->setItem(cands_size, i, footer_item);
   }
+  // Index guide (e.g. "1/10"), right-aligned in the description column.
+  const std::string index_guide = GetIndexGuideString(candidate_window);
   QTableWidgetItem* footer2 = table->item(cands_size, 2);
-  footer2->setText(QStr(GetIndexGuideString(candidate_window)));
+  footer2->setText(QStr(index_guide));
   footer2->setForeground(
       QBrushFromColor(style.footer_style().foreground_color()));
   footer2->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
   max_width2 = std::max(max_width2, GetItemWidth(*footer2));
-  // The separator lines drawn by FooterBackgroundDelegate consume the top
+
+  // Footer label (e.g. "Tabキーで選択" in the suggestion mode). The sub label
+  // (e.g. the version number on the dev channel) is shown only when the label
+  // is absent, following the Windows renderer.
+  table->clearSpans();
+  const commands::Footer& footer = candidate_window.footer();
+  const RendererStyle::TextStyle* label_style = nullptr;
+  absl::string_view label_text;
+  if (footer.has_label()) {
+    label_text = footer.label();
+    label_style = &style.footer_style();
+  } else if (footer.has_sub_label()) {
+    label_text = footer.sub_label();
+    label_style = &style.footer_sub_label_style();
+  }
+  if (label_style != nullptr) {
+    QTableWidgetItem* label_item;
+    if (index_guide.empty()) {
+      table->setSpan(cands_size, 0, 1, table->columnCount());
+      label_item = table->item(cands_size, 0);
+    } else {
+      label_item = table->item(cands_size, 1);
+    }
+    label_item->setText(QStr(label_text));
+    label_item->setForeground(QBrushFromColor(label_style->foreground_color()));
+    label_item->setTextAlignment(Qt::AlignCenter);
+
+    // Make sure the window is wide enough to show the whole label.
+    const int label_width = GetItemWidth(*label_item);
+    if (index_guide.empty()) {
+      const int deficit = label_width - (column0_width + max_width1 +
+                                         max_width2 + kColumn3Width);
+      max_width1 += std::max(deficit, 0);
+    } else {
+      max_width1 = std::max(max_width1, label_width);
+    }
+  }
+  // The separator lines drawn by CandidateTableDelegate consume the top
   // pixels of the footer cell; enlarge the row so that the visible footer
   // content area keeps its height.
   const int footer_height =
@@ -432,8 +626,18 @@ void FillCandidateWindow(const commands::CandidateWindow& candidate_window,
   // Resize
   table->setColumnWidth(1, max_width1);
   table->setColumnWidth(2, max_width2);
-  const int width = kColumn0Width + max_width1 + max_width2 + kColumn3Width;
-  table->resize(width, total_height);
+  int width = column0_width + max_width1 + max_width2 + kColumn3Width;
+  // Reserve the width of the vertical scroll bar when the candidate list
+  // consists of more than one page; see QtWindowManager::UpdateVScrollBar().
+  if (static_cast<int>(cands_size) < candidate_window.size()) {
+    width += style.scrollbar_width();
+  }
+  // QWidget::resize() takes the outer size including the frame drawn by the
+  // style sheet (see QtWindowManager::ApplyStyleToWidgets), so add the window
+  // border on each side to keep the viewport large enough for all the rows
+  // and columns. Otherwise the last row and column are clipped by the frame.
+  const int border = style.window_border() * 2;
+  table->resize(width + border, total_height + border);
 }
 
 class VirtualRect {
@@ -498,7 +702,16 @@ Point QtWindowManager::GetWindowPosition(
   const Rect preedit_rect = virtual_rect.GetRect();
   const Point win_pos = Point(preedit_rect.Left(), preedit_rect.Bottom());
   const Rect monitor_rect = virtual_rect.GetMonitorRect();
-  const Point offset_to_column1(kColumn0Width, 0);
+  // Align the left edge of the candidate value text with the preedit, as the
+  // Windows renderer does. The text is drawn at: window border + shortcut
+  // column width (zero when no candidate has a shortcut) + the text margin
+  // of the item view (see QStyledItemDelegate).
+  const int text_margin =
+      candidates_->style()->pixelMetric(QStyle::PM_FocusFrameHMargin, nullptr,
+                                        candidates_) +
+      1;
+  const Point offset_to_column1(
+      candidates_->frameWidth() + candidates_->columnWidth(0) + text_margin, 0);
 
   const Rect adjusted_win_geometry =
       WindowUtil::GetWindowRectForMainWindowFromTargetPointAndPreedit(
@@ -531,6 +744,8 @@ Rect QtWindowManager::UpdateCandidateWindow(
   // Footer index
   candidates_->item(candidates_->rowCount() - 1, 2)
       ->setText(QStr(GetIndexGuideString(candidate_window)));
+
+  UpdateVScrollBar(candidate_window);
 
   candidates_->show();
   prev_command_ = command;

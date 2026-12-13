@@ -39,8 +39,10 @@
 
 #include "absl/container/flat_hash_set.h"
 #include "absl/log/check.h"
+#include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
 #include "base/strings/japanese.h"
+#include "base/strings/unicode.h"
 #include "base/util.h"
 #include "converter/attribute.h"
 #include "converter/connector.h"
@@ -55,6 +57,8 @@ namespace mozc::prediction::filter {
 using ::mozc::converter::Attribute;
 
 namespace {
+
+constexpr absl::string_view kNwpPrefix = "<NWP>";
 
 // Returns true if the |target| may be redundant result.
 bool MaybeRedundant(const Result& reference_result,
@@ -127,7 +131,13 @@ bool ResultFilter::ShouldRemove(const Result& result, int added_num) {
       return true;
     }
     if ((strategies & kFilterByHistoryAndValue) &&
-        suggestion_filter_.IsBadSuggestion(history_value_ + result.value)) {
+        suggestion_filter_.IsBadSuggestion(
+            absl::StrCat(history_value_, result.value))) {
+      return true;
+    }
+    if ((strategies & kFilterByNwp) &&
+        suggestion_filter_.IsBadSuggestion(
+            absl::StrCat(kNwpPrefix, result.value))) {
       return true;
     }
   }
@@ -152,7 +162,7 @@ bool ResultFilter::ShouldRemove(const Result& result, int added_num) {
 
   // User input: "おーすとり" (len = 5)
   // key/value:  "おーすとりら" "オーストラリア" (miss match pos = 4)
-  if ((result.attributes & Attribute::SPELLING_CORRECTION) &&
+  if ((result.attributes & Attribute::READING_CORRECTION) &&
       result.key != request_key_ &&
       request_key_len_ <=
           GetMissSpelledPosition(result.key, result.value) + 1) {
@@ -222,10 +232,10 @@ bool ResultFilter::ShouldRemove(const Result& result, int added_num) {
 uint32_t ResultFilter::SelectSuggestionFilterStrategies(
     const Result& result, absl::string_view request_key,
     absl::string_view history_value, bool include_exact_key) {
-  // For next word prediction, we always apply the filter by value and
-  // history+value.
+  // For next word prediction, we always apply the filter by value,
+  // history+value, and <NWP>-prefixed entries.
   if (request_key.empty() || result.key.empty())
-    return kFilterByValue | kFilterByHistoryAndValue;
+    return kFilterByValue | kFilterByHistoryAndValue | kFilterByNwp;
 
   if (include_exact_key) {
     // If `include_exact_key_` is true, we don't apply the filter to the results
@@ -247,23 +257,20 @@ size_t GetMissSpelledPosition(const absl::string_view key,
   }
 
   // Find the first position of character where miss spell occurs.
-  int position = 0;
-  ConstChar32Iterator key_iter(key);
-  for (ConstChar32Iterator hiragana_iter(hiragana_value);
-       !hiragana_iter.Done() && !key_iter.Done();
-       hiragana_iter.Next(), key_iter.Next(), ++position) {
-    if (hiragana_iter.Get() != key_iter.Get()) {
+  size_t position = 0;
+  const Utf8AsChars32 key_chars(key);
+  const Utf8AsChars32 value_chars(hiragana_value);
+  auto key_iter = key_chars.begin();
+  for (auto hiragana_iter = value_chars.begin();
+       hiragana_iter != value_chars.end() && key_iter != key_chars.end();
+       ++hiragana_iter, ++key_iter, ++position) {
+    if (*hiragana_iter != *key_iter) {
       return position;
     }
   }
 
   // not find. return the length of key.
-  while (!key_iter.Done()) {
-    ++position;
-    key_iter.Next();
-  }
-
-  return position;
+  return position + std::distance(key_iter, key_chars.end());
 }
 
 void RemoveRedundantResults(std::vector<Result>* results) {

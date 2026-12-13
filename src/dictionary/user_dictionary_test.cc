@@ -46,20 +46,18 @@
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_split.h"
 #include "absl/strings/string_view.h"
+#include "absl/time/clock.h"
+#include "absl/time/time.h"
 #include "base/container/tuple.h"
 #include "base/file/temp_dir.h"
 #include "base/file_util.h"
 #include "base/random.h"
-#include "base/system_util.h"
-#include "base/thread.h"
 #include "data_manager/testing/mock_data_manager.h"
 #include "dictionary/dictionary_interface.h"
 #include "dictionary/dictionary_mock.h"
 #include "dictionary/dictionary_test_util.h"
 #include "dictionary/dictionary_token.h"
 #include "dictionary/pos_matcher.h"
-#include "dictionary/user_dictionary_storage.h"
-#include "dictionary/user_dictionary_util.h"
 #include "dictionary/user_pos.h"
 #include "protocol/user_dictionary_storage.pb.h"
 #include "testing/gmock.h"
@@ -79,7 +77,6 @@ using ::testing::ElementsAre;
 using ::testing::Eq;
 using ::testing::Field;
 using ::testing::IsEmpty;
-using ::testing::Not;
 using ::testing::Return;
 using ::testing::UnorderedElementsAreArray;
 
@@ -149,8 +146,7 @@ class UserPosMock : public UserPos {
   //  verb (-ing form) | 220 | 220
   std::vector<UserPos::Token> GetTokens(
       absl::string_view key, absl::string_view value,
-      user_dictionary::UserDictionary::PosType pos_type,
-      absl::string_view locale) const override {
+      user_dictionary::UserDictionary::PosType pos_type) const override {
     std::vector<UserPos::Token> tokens;
     if (key.empty() || value.empty()) {
       return tokens;
@@ -170,11 +166,6 @@ class UserPosMock : public UserPos {
   }
 
   std::vector<std::string> GetPosList() const override { return {"名詞"}; }
-  int GetPosListDefaultIndex() const override { return 0; }
-
-  std::optional<uint16_t> GetPosIds(absl::string_view pos) const override {
-    return std::nullopt;
-  }
 
   static constexpr user_dictionary::UserDictionary::PosType kNoun =
       user_dictionary::UserDictionary::NOUN;
@@ -229,11 +220,11 @@ class UserDictionaryTest : public testing::TestWithTempUserProfile {
    public:
     ResultType OnToken(absl::string_view,  // key
                        absl::string_view,  // actual_key
-                       const Token& token) override {
+                       Token token) override {
       // Collect only user dictionary entries.
       if (token.attributes & Token::USER_DICTIONARY) {
-        entries_.push_back(Entry({.key = token.key,
-                                  .value = token.value,
+        entries_.push_back(Entry({.key = std::move(token.key),
+                                  .value = std::move(token.value),
                                   .lid = static_cast<uint16_t>(token.lid),
                                   .rid = static_cast<uint16_t>(token.rid)}));
       }
@@ -268,10 +259,9 @@ class UserDictionaryTest : public testing::TestWithTempUserProfile {
   }
 
   static void LoadFromString(absl::string_view contents,
-                             UserDictionaryStorage* storage) {
-    storage->GetProto().Clear();
-    UserDictionaryStorage::UserDictionary* dic =
-        storage->GetProto().add_dictionaries();
+                             user_dictionary::UserDictionaryStorage* storage) {
+    storage->Clear();
+    user_dictionary::UserDictionary* dic = storage->add_dictionaries();
     CHECK(dic);
 
     for (absl::string_view line : absl::StrSplit(contents, '\n')) {
@@ -281,7 +271,7 @@ class UserDictionaryTest : public testing::TestWithTempUserProfile {
       std::vector<absl::string_view> fields =
           absl::StrSplit(line, '\t', absl::AllowEmpty());
       EXPECT_GE(fields.size(), 3) << line;
-      UserDictionaryStorage::UserDictionaryEntry* entry = dic->add_entries();
+      user_dictionary::UserDictionary::Entry* entry = dic->add_entries();
       CHECK(entry);
       entry->set_key(fields[0]);
       entry->set_value(fields[1]);
@@ -314,9 +304,9 @@ TEST_F(UserDictionaryTest, TestLookupPredictiveCallback) {
   dic->WaitForReloader();
 
   {
-    UserDictionaryStorage storage("");
+    user_dictionary::UserDictionaryStorage storage;
     UserDictionaryTest::LoadFromString(kUserDictionary0, &storage);
-    dic->Load(storage.GetProto());
+    dic->Load(storage);
   }
 
   MockCallback mock_callback;
@@ -347,9 +337,9 @@ TEST_F(UserDictionaryTest, TestLookupExactCallback) {
   dic->WaitForReloader();
 
   {
-    UserDictionaryStorage storage("");
+    user_dictionary::UserDictionaryStorage storage;
     UserDictionaryTest::LoadFromString(kUserDictionary0, &storage);
-    dic->Load(storage.GetProto());
+    dic->Load(storage);
   }
 
   MockCallback mock_callback;
@@ -372,9 +362,9 @@ TEST_F(UserDictionaryTest, TestLookupPrefixCallback) {
   dic->WaitForReloader();
 
   {
-    UserDictionaryStorage storage("");
+    user_dictionary::UserDictionaryStorage storage;
     UserDictionaryTest::LoadFromString(kUserDictionary0, &storage);
-    dic->Load(storage.GetProto());
+    dic->Load(storage);
   }
 
   MockCallback mock_callback;
@@ -405,9 +395,9 @@ TEST_F(UserDictionaryTest, TestLookupPredictive) {
   dic->WaitForReloader();
 
   {
-    UserDictionaryStorage storage("");
+    user_dictionary::UserDictionaryStorage storage;
     UserDictionaryTest::LoadFromString(kUserDictionary0, &storage);
-    dic->Load(storage.GetProto());
+    dic->Load(storage);
   }
 
   // A normal lookup operation.
@@ -441,9 +431,9 @@ TEST_F(UserDictionaryTest, TestLookupPredictive) {
 
   // Make a change to the dictionary file and load it again.
   {
-    UserDictionaryStorage storage("");
+    user_dictionary::UserDictionaryStorage storage;
     LoadFromString(kUserDictionary1, &storage);
-    dic->Load(storage.GetProto());
+    dic->Load(storage);
   }
 
   // A normal lookup again.
@@ -466,9 +456,9 @@ TEST_F(UserDictionaryTest, TestLookupPrefix) {
   dic->WaitForReloader();
 
   {
-    UserDictionaryStorage storage("");
+    user_dictionary::UserDictionaryStorage storage;
     LoadFromString(kUserDictionary0, &storage);
-    dic->Load(storage.GetProto());
+    dic->Load(storage);
   }
 
   // A normal lookup operation.
@@ -500,9 +490,9 @@ TEST_F(UserDictionaryTest, TestLookupPrefix) {
 
   // Make a change to the dictionary file and load it again.
   {
-    UserDictionaryStorage storage("");
+    user_dictionary::UserDictionaryStorage storage;
     LoadFromString(kUserDictionary1, &storage);
-    dic->Load(storage.GetProto());
+    dic->Load(storage);
   }
 
   // A normal lookup.
@@ -524,9 +514,9 @@ TEST_F(UserDictionaryTest, TestLookupExact) {
   dic->WaitForReloader();
 
   {
-    UserDictionaryStorage storage("");
+    user_dictionary::UserDictionaryStorage storage;
     LoadFromString(kUserDictionary0, &storage);
-    dic->Load(storage.GetProto());
+    dic->Load(storage);
   }
 
   // A normal lookup operation.
@@ -555,17 +545,12 @@ TEST_F(UserDictionaryTest, TestLookupExactWithSuggestionOnlyWords) {
   user_dic->WaitForReloader();
 
   // Create dictionary
-  TempDirectory temp_dir = testing::MakeTempDirectoryOrDie();
-  const std::string filename =
-      FileUtil::JoinPath(temp_dir.path(), "suggestion_only_test.db");
-  UserDictionaryStorage storage(filename);
+  user_dictionary::UserDictionaryStorage storage;
   {
-    EXPECT_OK(storage.CreateDictionary("test"));
-    UserDictionaryStorage::UserDictionary* dic =
-        storage.GetProto().mutable_dictionaries(0);
+    user_dictionary::UserDictionary* dic = storage.add_dictionaries();
 
     // "名詞"
-    UserDictionaryStorage::UserDictionaryEntry* entry = dic->add_entries();
+    user_dictionary::UserDictionary::Entry* entry = dic->add_entries();
     entry->set_key("key");
     entry->set_value("noun");
     entry->set_pos(user_dictionary::UserDictionary::NOUN);
@@ -576,7 +561,7 @@ TEST_F(UserDictionaryTest, TestLookupExactWithSuggestionOnlyWords) {
     entry->set_value("suggest_only");
     entry->set_pos(user_dictionary::UserDictionary::SUGGESTION_ONLY);
 
-    user_dic->Load(storage.GetProto());
+    user_dic->Load(storage);
   }
 
   // "suggestion_only" should not be looked up.
@@ -593,19 +578,14 @@ TEST_F(UserDictionaryTest, TestLookupWithNoPos) {
   user_dic->WaitForReloader();
 
   // Create dictionary
-  TempDirectory temp_dir = testing::MakeTempDirectoryOrDie();
-  const std::string filename =
-      FileUtil::JoinPath(temp_dir.path(), "shortcut_test.db");
-  UserDictionaryStorage storage(filename);
+  user_dictionary::UserDictionaryStorage storage;
   {
     // Creates the shortcut dictionary (from Gboard Android).
-    EXPECT_OK(storage.CreateDictionary(
-        "__auto_imported_android_shortcuts_dictionary"));
-    UserDictionaryStorage::UserDictionary* dic =
-        storage.GetProto().mutable_dictionaries(0);
+    user_dictionary::UserDictionary* dic = storage.add_dictionaries();
+    dic->set_name("__auto_imported_android_shortcuts_dictionary");
 
     // "名詞"
-    UserDictionaryStorage::UserDictionaryEntry* entry = dic->add_entries();
+    user_dictionary::UserDictionary::Entry* entry = dic->add_entries();
     entry->set_key("key");
     entry->set_value("noun");
     entry->set_pos(user_dictionary::UserDictionary::NOUN);
@@ -622,7 +602,7 @@ TEST_F(UserDictionaryTest, TestLookupWithNoPos) {
     entry->set_value("no_pos");
     entry->set_pos(user_dictionary::UserDictionary::NO_POS);
 
-    user_dic->Load(storage.GetProto());
+    user_dic->Load(storage);
   }
 
   // NO_POS words are looked up.
@@ -654,18 +634,13 @@ TEST_F(UserDictionaryTest, TestKeyNormalization) {
   user_dic->WaitForReloader();
 
   // Create dictionary
-  TempDirectory temp_dir = testing::MakeTempDirectoryOrDie();
-  const std::string filename =
-      FileUtil::JoinPath(temp_dir.path(), "normalization_test.db");
-  UserDictionaryStorage storage(filename);
+  user_dictionary::UserDictionaryStorage storage;
   {
-    EXPECT_OK(storage.CreateDictionary("normalization_test"));
-    UserDictionaryStorage::UserDictionary* dic =
-        storage.GetProto().mutable_dictionaries(0);
+    user_dictionary::UserDictionary* dic = storage.add_dictionaries();
 
     // "名詞"(NOUN)
     // Full width will be normalized to half width.
-    UserDictionaryStorage::UserDictionaryEntry* entry = dic->add_entries();
+    user_dictionary::UserDictionary::Entry* entry = dic->add_entries();
     entry->set_key("１％");
     entry->set_value("１％");
     entry->set_pos(user_dictionary::UserDictionary::NOUN);
@@ -689,7 +664,19 @@ TEST_F(UserDictionaryTest, TestKeyNormalization) {
     entry->set_value("Gboard");
     entry->set_pos(user_dictionary::UserDictionary::NO_POS);
 
-    user_dic->Load(storage.GetProto());
+    // Combining voiced sound mark and separate voiced sound mark will be
+    // normalized to precomposed hiragana.
+    entry = dic->add_entries();
+    entry->set_key("ｻ\u3099ｶﾅ");
+    entry->set_value("青青");
+    entry->set_pos(user_dictionary::UserDictionary::NO_POS);
+
+    entry = dic->add_entries();
+    entry->set_key("サ゛カナ");
+    entry->set_value("魚");
+    entry->set_pos(user_dictionary::UserDictionary::NO_POS);
+
+    user_dic->Load(storage);
   }
 
   EXPECT_EQ(LookupExact("1%", *user_dic).size(), 1);
@@ -705,6 +692,10 @@ TEST_F(UserDictionaryTest, TestKeyNormalization) {
 
   EXPECT_EQ(LookupExact("じーぼーど", *user_dic).size(), 1);
   EXPECT_EQ(LookupExact("ジーボード", *user_dic).size(), 0);
+
+  EXPECT_EQ(LookupExact("ざかな", *user_dic).size(), 2);
+  EXPECT_EQ(LookupExact("ｻ\u3099ｶﾅ", *user_dic).size(), 0);
+  EXPECT_EQ(LookupExact("サ゛カナ", *user_dic).size(), 0);
 }
 
 TEST_F(UserDictionaryTest, AsyncLoadTest) {
@@ -716,24 +707,17 @@ TEST_F(UserDictionaryTest, AsyncLoadTest) {
   // Create dictionary
   std::vector<std::string> keys;
   {
-    UserDictionaryStorage storage(filename);
-
-    EXPECT_FALSE(storage.Load().ok());
-    EXPECT_TRUE(storage.Lock());
-
-    EXPECT_OK(storage.CreateDictionary("test"));
-    UserDictionaryStorage::UserDictionary* dic =
-        storage.GetProto().mutable_dictionaries(0);
+    user_dictionary::UserDictionaryStorage storage;
+    user_dictionary::UserDictionary* dic = storage.add_dictionaries();
     for (size_t j = 0; j < 10000; ++j) {
-      UserDictionaryStorage::UserDictionaryEntry* entry = dic->add_entries();
+      user_dictionary::UserDictionary::Entry* entry = dic->add_entries();
       entry->set_key(random.Utf8StringRandomLen(10, 'a', 'z'));
       entry->set_value(random.Utf8StringRandomLen(10, 'a', 'z'));
       entry->set_pos(user_dictionary::UserDictionary::NOUN);
       entry->set_comment(random.Utf8StringRandomLen(10, 'a', 'z'));
       keys.push_back(entry->key());
     }
-    EXPECT_OK(storage.Save());
-    EXPECT_TRUE(storage.UnLock());
+    EXPECT_OK(FileUtil::SetContents(filename, storage.SerializeAsString()));
   }
 
   {
@@ -760,37 +744,72 @@ TEST_F(UserDictionaryTest, AsyncLoadTest) {
   }
 }
 
+TEST_F(UserDictionaryTest, ConsecutiveReloadTest) {
+  TempDirectory temp_dir = testing::MakeTempDirectoryOrDie();
+  const std::string filename =
+      FileUtil::JoinPath(temp_dir.path(), "consecutive_reload_test.db");
+
+  std::unique_ptr<UserDictionary> dic(CreateDictionaryWithFilename(filename));
+  dic->WaitForReloader();
+
+  constexpr int kNumUpdates = 10;
+  user_dictionary::UserDictionaryStorage storage;
+  for (int i = 0; i < kNumUpdates; ++i) {
+    user_dictionary::UserDictionary* user_dic = storage.add_dictionaries();
+    user_dic->set_name(absl::StrCat("dic_", i));
+    for (int j = 0; j < 500; ++j) {
+      user_dictionary::UserDictionary::Entry* entry = user_dic->add_entries();
+      entry->set_key(absl::StrFormat("key_%d_%d", i, j));
+      entry->set_value(absl::StrFormat("value_%d_%d", i, j));
+      entry->set_pos(user_dictionary::UserDictionary::NOUN);
+    }
+
+    // Wait briefly so that the new file gets a distinct modification timestamp
+    // on Windows, where the ~15.6 ms timestamp resolution comes from the time
+    // source used by the I/O subsystem rather than a filesystem limitation.
+    absl::SleepFor(absl::Milliseconds(20));
+
+    const std::string tmp_filename = absl::StrCat(filename, ".tmp");
+    EXPECT_OK(FileUtil::SetContents(tmp_filename, storage.SerializeAsString()));
+    EXPECT_OK(FileUtil::AtomicRename(tmp_filename, filename));
+
+    // Trigger Reload() immediately without waiting for the previous reload to
+    // finish.
+    EXPECT_TRUE(dic->Reload());
+  }
+
+  dic->WaitForReloader();
+
+  for (int i = 0; i < kNumUpdates; ++i) {
+    EXPECT_FALSE(LookupExact(absl::StrFormat("key_%d_0", i), *dic).empty());
+  }
+}
+
 TEST_F(UserDictionaryTest, TestSuppressionDictionary) {
   std::unique_ptr<UserDictionary> user_dic(CreateDictionaryWithMockPos());
   user_dic->WaitForReloader();
 
-  TempDirectory temp_dir = testing::MakeTempDirectoryOrDie();
-  const std::string filename =
-      FileUtil::JoinPath(temp_dir.path(), "suppression_test.db");
-
-  UserDictionaryStorage storage(filename);
+  user_dictionary::UserDictionaryStorage storage;
 
   // Create dictionary
   {
-    EXPECT_OK(storage.CreateDictionary("test"));
-    UserDictionaryStorage::UserDictionary* dic =
-        storage.GetProto().mutable_dictionaries(0);
+    user_dictionary::UserDictionary* dic = storage.add_dictionaries();
     for (size_t j = 0; j < 10000; ++j) {
-      UserDictionaryStorage::UserDictionaryEntry* entry = dic->add_entries();
+      user_dictionary::UserDictionary::Entry* entry = dic->add_entries();
       entry->set_key(absl::StrCat("no_suppress_key", j));
       entry->set_value(absl::StrCat("no_suppress_value", j));
       entry->set_pos(user_dictionary::UserDictionary::NOUN);
     }
 
     for (size_t j = 0; j < 10; ++j) {
-      UserDictionaryStorage::UserDictionaryEntry* entry = dic->add_entries();
+      user_dictionary::UserDictionary::Entry* entry = dic->add_entries();
       entry->set_key(absl::StrCat("suppress_key", j));
       entry->set_value(absl::StrCat("suppress_value", j));
       // entry->set_pos("抑制単語");
       entry->set_pos(user_dictionary::UserDictionary::SUPPRESSION_WORD);
     }
 
-    user_dic->Load(storage.GetProto());
+    user_dic->Load(storage);
 
     for (size_t j = 0; j < 10; ++j) {
       EXPECT_TRUE(user_dic->IsSuppressedEntry(
@@ -800,18 +819,16 @@ TEST_F(UserDictionaryTest, TestSuppressionDictionary) {
 
   // Remove suppression entry
   {
-    storage.GetProto().Clear();
-    EXPECT_OK(storage.CreateDictionary("test"));
-    UserDictionaryStorage::UserDictionary* dic =
-        storage.GetProto().mutable_dictionaries(0);
+    storage.Clear();
+    user_dictionary::UserDictionary* dic = storage.add_dictionaries();
     for (size_t j = 0; j < 10000; ++j) {
-      UserDictionaryStorage::UserDictionaryEntry* entry = dic->add_entries();
+      user_dictionary::UserDictionary::Entry* entry = dic->add_entries();
       entry->set_key(absl::StrCat("no_suppress_key", j));
       entry->set_value(absl::StrCat("no_suppress_value", j));
       entry->set_pos(user_dictionary::UserDictionary::NOUN);
     }
 
-    user_dic->Load(storage.GetProto());
+    user_dic->Load(storage);
 
     for (size_t j = 0; j < 10; ++j) {
       EXPECT_FALSE(user_dic->IsSuppressedEntry(
@@ -824,20 +841,14 @@ TEST_F(UserDictionaryTest, TestSuggestionOnlyWord) {
   std::unique_ptr<UserDictionary> user_dic(CreateDictionary());
   user_dic->WaitForReloader();
 
-  TempDirectory temp_dir = testing::MakeTempDirectoryOrDie();
-  const std::string filename =
-      FileUtil::JoinPath(temp_dir.path(), "suggestion_only_test.db");
-
-  UserDictionaryStorage storage(filename);
+  user_dictionary::UserDictionaryStorage storage;
 
   // Create dictionary
   {
-    EXPECT_OK(storage.CreateDictionary("test"));
-    UserDictionaryStorage::UserDictionary* dic =
-        storage.GetProto().mutable_dictionaries(0);
+    user_dictionary::UserDictionary* dic = storage.add_dictionaries();
 
     for (size_t j = 0; j < 10; ++j) {
-      UserDictionaryStorage::UserDictionaryEntry* entry = dic->add_entries();
+      user_dictionary::UserDictionary::Entry* entry = dic->add_entries();
       entry->set_key(absl::StrCat("key", j));
       entry->set_value("default");
       // "名詞"
@@ -845,14 +856,14 @@ TEST_F(UserDictionaryTest, TestSuggestionOnlyWord) {
     }
 
     for (size_t j = 0; j < 10; ++j) {
-      UserDictionaryStorage::UserDictionaryEntry* entry = dic->add_entries();
+      user_dictionary::UserDictionary::Entry* entry = dic->add_entries();
       entry->set_key(absl::StrCat("key", j));
       entry->set_value("suggest_only");
       // "サジェストのみ"
       entry->set_pos(user_dictionary::UserDictionary::SUGGESTION_ONLY);
     }
 
-    user_dic->Load(storage.GetProto());
+    user_dic->Load(storage);
   }
 
   {
@@ -877,9 +888,9 @@ TEST_F(UserDictionaryTest, LookupComment) {
   dic->WaitForReloader();
 
   {
-    UserDictionaryStorage storage("");
+    user_dictionary::UserDictionaryStorage storage;
     UserDictionaryTest::LoadFromString(kUserDictionary0, &storage);
-    dic->Load(storage.GetProto());
+    dic->Load(storage);
   }
 
   // Entry is in user dictionary but has no comment.
@@ -930,8 +941,8 @@ TEST_F(UserDictionaryTest, TestPopulateTokenFromUserPosToken) {
   const int expected_cost = UserPos::GetCostFromPosType(user_token.pos_type());
   Token token;
 
-  dic->PopulateTokenFromUserPosToken(user_token, UserDictionary::PREFIX,
-                                     &token);
+  dic->PopulateTokenFromUserPosTokenForTesting(user_token,
+                                               UserDictionary::PREFIX, &token);
   EXPECT_EQ(token.key, "key");
   EXPECT_EQ(token.value, "value");
   EXPECT_EQ(token.lid, 10);
@@ -939,58 +950,49 @@ TEST_F(UserDictionaryTest, TestPopulateTokenFromUserPosToken) {
   EXPECT_EQ(token.cost, expected_cost);
   EXPECT_EQ(token.attributes, Token::USER_DICTIONARY);
 
-  user_token.add_attribute(UserPos::Token::NON_JA_LOCALE);
-  dic->PopulateTokenFromUserPosToken(user_token, UserDictionary::PREFIX,
-                                     &token);
-  EXPECT_EQ(token.cost, 10000);
-
-  user_token.attributes = 0;
   user_token.set_pos_type(user_dictionary::UserDictionary::ABBREVIATION);
-  dic->PopulateTokenFromUserPosToken(user_token, UserDictionary::PREFIX,
-                                     &token);
+  dic->PopulateTokenFromUserPosTokenForTesting(user_token,
+                                               UserDictionary::PREFIX, &token);
   EXPECT_EQ(token.cost, 200);
 
-  user_token.attributes = 0;
   user_token.set_pos_type(user_dictionary::UserDictionary::SUGGESTION_ONLY);
-  dic->PopulateTokenFromUserPosToken(
+  dic->PopulateTokenFromUserPosTokenForTesting(
       user_token, UserDictionary::UserDictionary::PREFIX, &token);
   EXPECT_EQ(token.lid, pos_matcher.GetUnknownId());
   EXPECT_EQ(token.rid, pos_matcher.GetUnknownId());
   EXPECT_EQ(token.cost, expected_cost);
 
-  user_token.attributes = 0;
   user_token.set_pos_type(user_dictionary::UserDictionary::NO_POS);
-  dic->PopulateTokenFromUserPosToken(user_token, UserDictionary::PREDICTIVE,
-                                     &token);
+  dic->PopulateTokenFromUserPosTokenForTesting(
+      user_token, UserDictionary::PREDICTIVE, &token);
   // NO_POS id is set via user_pos.def.
   EXPECT_EQ(token.cost, expected_cost);
 
-  user_token.attributes = 0;
   user_token.set_pos_type(user_dictionary::UserDictionary::NO_POS);
 
   user_token.key = "a";  // one char
-  dic->PopulateTokenFromUserPosToken(user_token, UserDictionary::PREFIX,
-                                     &token);
+  dic->PopulateTokenFromUserPosTokenForTesting(user_token,
+                                               UserDictionary::PREFIX, &token);
   EXPECT_EQ(token.cost, expected_cost + 2000 * 3);
 
   user_token.key = "aa";
-  dic->PopulateTokenFromUserPosToken(user_token, UserDictionary::PREFIX,
-                                     &token);
+  dic->PopulateTokenFromUserPosTokenForTesting(user_token,
+                                               UserDictionary::PREFIX, &token);
   EXPECT_EQ(token.cost, expected_cost + 2000 * 2);
 
   user_token.key = "aaa";
-  dic->PopulateTokenFromUserPosToken(user_token, UserDictionary::PREFIX,
-                                     &token);
+  dic->PopulateTokenFromUserPosTokenForTesting(user_token,
+                                               UserDictionary::PREFIX, &token);
   EXPECT_EQ(token.cost, expected_cost + 2000);
 
   user_token.key = "aaaa";
-  dic->PopulateTokenFromUserPosToken(user_token, UserDictionary::PREFIX,
-                                     &token);
+  dic->PopulateTokenFromUserPosTokenForTesting(user_token,
+                                               UserDictionary::PREFIX, &token);
   EXPECT_EQ(token.cost, expected_cost);
 
   user_token.key = "aaaaaaa";
-  dic->PopulateTokenFromUserPosToken(user_token, UserDictionary::PREFIX,
-                                     &token);
+  dic->PopulateTokenFromUserPosTokenForTesting(user_token,
+                                               UserDictionary::PREFIX, &token);
   EXPECT_EQ(token.cost, expected_cost);
 }
 
@@ -1010,8 +1012,8 @@ TEST_F(UserDictionaryTest, TestPopulateTokenFromUserPosTokenWithEntryPenalty) {
   user_token.set_pos_type(user_dictionary::UserDictionary::NOUN);
 
   Token token;
-  dic->PopulateTokenFromUserPosToken(user_token, UserDictionary::PREFIX,
-                                     &token);
+  dic->PopulateTokenFromUserPosTokenForTesting(user_token,
+                                               UserDictionary::PREFIX, &token);
   const int base_cost = UserPos::GetCostFromPosType(user_token.pos_type());
   const int expected_penalty =
       static_cast<int>(500.0 * std::log(11.0));  // N = 10
@@ -1020,105 +1022,105 @@ TEST_F(UserDictionaryTest, TestPopulateTokenFromUserPosTokenWithEntryPenalty) {
   // POS type with cost 0 in user_pos.def (e.g. WA_GROUP1_VERB) uses default
   // cost (5000) without penalty.
   user_token.set_pos_type(user_dictionary::UserDictionary::WA_GROUP1_VERB);
-  dic->PopulateTokenFromUserPosToken(user_token, UserDictionary::PREFIX,
-                                     &token);
+  dic->PopulateTokenFromUserPosTokenForTesting(user_token,
+                                               UserDictionary::PREFIX, &token);
   EXPECT_EQ(token.cost, 5000);
+
+  // ABBREVIATION always uses fixed cost (200) without penalty.
+  user_token.set_pos_type(user_dictionary::UserDictionary::ABBREVIATION);
+  dic->PopulateTokenFromUserPosTokenForTesting(user_token,
+                                               UserDictionary::PREFIX, &token);
+  EXPECT_EQ(token.cost, 200);
+
+  // At N = 148, cost_penalty is static_cast<int>(500 * log(149)) = 2501 >=
+  // 2500, so the per-POS discount is fully phased out and all standard POS
+  // types scale as 2500 + cost_penalty.
+  for (int i = 10; i < 148; ++i) {
+    user_dictionary::UserDictionary::Entry* entry = user_dic->add_entries();
+    entry->set_key(absl::StrCat("key", i));
+    entry->set_value(absl::StrCat("value", i));
+    entry->set_pos(user_dictionary::UserDictionary::NOUN);
+  }
+  dic->Load(storage);
+
+  const int penalty_148 = static_cast<int>(500.0 * std::log(149.0));  // 2501
+  for (const user_dictionary::UserDictionary::PosType pos_type : {
+           user_dictionary::UserDictionary::NOUN,
+           user_dictionary::UserDictionary::PERSONAL_NAME,
+           user_dictionary::UserDictionary::SYMBOL,
+       }) {
+    user_token.set_pos_type(pos_type);
+    dic->PopulateTokenFromUserPosTokenForTesting(
+        user_token, UserDictionary::PREFIX, &token);
+    EXPECT_EQ(token.cost, 2500 + penalty_148);
+  }
+
+  user_token.set_pos_type(user_dictionary::UserDictionary::ABBREVIATION);
+  dic->PopulateTokenFromUserPosTokenForTesting(user_token,
+                                               UserDictionary::PREFIX, &token);
+  EXPECT_EQ(token.cost, 200);
 }
 
-TEST_F(UserDictionaryTest, AsyncImportTest) {
-  const std::string filename = FileUtil::JoinPath(
-      SystemUtil::GetUserProfileDirectory(), "async_import_test.db");
+TEST_F(UserDictionaryTest, LoadFromStreamTest) {
+  std::unique_ptr<UserDictionary> dic(CreateDictionaryWithMockPos());
+  dic->WaitForReloader();
 
-  const testing::MockDataManager mock_data_manager;
-
-  auto make_dic = [&]() {
-    return UserDictionary(
-        make_unique_from_tuples<UserPos>(mock_data_manager.GetUserPosData()),
-        PosMatcher(mock_data_manager.GetPosMatcherData()), filename);
-  };
-
-  auto dic = make_dic();
-
-  constexpr int kThreadsSize = 100;
-  constexpr int kEntrySize = 1000;
-
-  auto make_tsv_dic = [](int i) {
-    std::string tsv;
-    for (int n = 0; n < kEntrySize; ++n) {
-      absl::StrAppendFormat(&tsv, "key_%2.2d%4.4d\tvalue_%2.2d%4.4d\t名詞\n", i,
-                            n, i, n);
-    }
-    // Adds one invalid line.
-    absl::StrAppendFormat(&tsv, "__INVALID__");
-    return tsv;
-  };
+  user_dictionary::UserDictionaryStorage storage;
+  storage.set_version(1);
+  user_dictionary::UserDictionary* user_dic = storage.add_dictionaries();
+  user_dic->set_id(12345);
+  user_dic->set_name("test_dic");
 
   {
-    // Import TSV dictionary asynchronously.
-    user_dictionary::AsyncUserDictionaryImporter importer(dic);
-
-    std::vector<Thread> threads;
-    for (int i = 0; i < kThreadsSize; ++i) {
-      threads.emplace_back([&, i]() {
-        importer.Import(absl::StrCat("dic", i), make_tsv_dic(i));
-      });
-    }
-
-    for (auto& thread : threads) {
-      thread.Join();
-    }
-
-    // The importing process is canceled in destructor so we need to call
-    // Wait() explicitly.
-    importer.Wait();
+    user_dictionary::UserDictionary::Entry* entry = user_dic->add_entries();
+    entry->set_key("start");
+    entry->set_value("start_val");
+    entry->set_pos(user_dictionary::UserDictionary::NOUN);
+    entry->set_comment("test_comment");
   }
-
-  EXPECT_OK(FileUtil::FileExists(filename));
-
-  auto check_entries = [](const UserDictionary& dic) {
-    for (int i = 0; i < kThreadsSize; ++i) {
-      for (int n = 0; n < kEntrySize; ++n) {
-        const std::string key = absl::StrFormat("key_%2.2d%4.4d", i, n);
-        MockCallback mock_callback;
-        EXPECT_CALL(mock_callback, OnKey(Eq(key)))
-            .Times(1)
-            .WillRepeatedly(
-                Return(DictionaryInterface::Callback::TRAVERSE_CONTINUE));
-        EXPECT_CALL(mock_callback, OnActualKey(_, _, _))
-            .Times(1)
-            .WillRepeatedly(
-                Return(DictionaryInterface::Callback::TRAVERSE_CONTINUE));
-        EXPECT_CALL(mock_callback, OnToken(_, _, _))
-            .WillRepeatedly(
-                Return(DictionaryInterface::Callback::TRAVERSE_CONTINUE));
-        dic.LookupExact(key, &mock_callback);
-      }
-    }
-  };
-
-  check_entries(dic);
-
-  auto dic_reloaded = make_dic();
-
-  // reload data.
   {
-    dic_reloaded.Reload();
-    dic_reloaded.WaitForReloader();
-    check_entries(dic_reloaded);
+    user_dictionary::UserDictionary::Entry* entry = user_dic->add_entries();
+    entry->set_key("suppress_key");
+    entry->set_value("suppress_val");
+    entry->set_pos(user_dictionary::UserDictionary::SUPPRESSION_WORD);
   }
 
-  // Clear dictionary with empty TSV.
+  std::string serialized = storage.SerializeAsString();
+  // Append unknown Fixed64 (tag = (15 << 3) | 1 = 0x79) and Fixed32
+  // (tag = (15 << 3) | 5 = 0x7d) fields to verify SkipField handling.
+  serialized.append("\x79\x01\x02\x03\x04\x05\x06\x07\x08", 9);
+  serialized.append("\x7d\x01\x02\x03\x04", 5);
+
   {
-    user_dictionary::AsyncUserDictionaryImporter importer(dic_reloaded);
-
-    importer.Import("dic0", "");
-    importer.Wait();
-
-    mozc::UserDictionaryStorage storage(filename);
-    EXPECT_OK(storage.Load());
-    EXPECT_FALSE(storage.GetUserDictionaryId("dic0").ok());
-    EXPECT_TRUE(storage.GetUserDictionaryId("dic1").ok());
+    std::istringstream iss(serialized);
+    EXPECT_TRUE(dic->Load(iss));
   }
+  EXPECT_THAT(LookupExact("start", *dic),
+              ElementsAre(Entry{"start", "start_val", 100, 100}));
+  EXPECT_EQ(LookupComment(*dic, "start", "start_val"), "test_comment");
+  EXPECT_TRUE(dic->IsSuppressedEntry("suppress_key", "suppress_val"));
+
+  // Corrupted streams (truncated length varint or Entry message) should fail
+  // and keep existing tokens intact.
+  {
+    std::istringstream bad_dic_len_iss("\x12");
+    EXPECT_FALSE(dic->Load(bad_dic_len_iss));
+  }
+  {
+    std::istringstream bad_entry_len_iss("\x22");
+    EXPECT_FALSE(dic->Load(bad_entry_len_iss));
+  }
+  {
+    std::istringstream bad_iss("\x22\x05xyz");
+    EXPECT_FALSE(dic->Load(bad_iss));
+  }
+  // Invalid wire type (wire type 6: tag = (15 << 3) | 6 = 0x7e) should fail.
+  {
+    std::istringstream bad_wire_iss("\x7e");
+    EXPECT_FALSE(dic->Load(bad_wire_iss));
+  }
+  EXPECT_THAT(LookupExact("start", *dic),
+              ElementsAre(Entry{"start", "start_val", 100, 100}));
 }
 
 }  // namespace

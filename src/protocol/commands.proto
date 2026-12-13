@@ -40,7 +40,6 @@ package mozc.commands;
 import "protocol/candidate_window.proto";
 import "protocol/config.proto";
 import "protocol/engine_builder.proto";
-import "protocol/user_dictionary_storage.proto";
 
 option java_outer_classname = "ProtoCommands";
 option java_package = "org.mozc.android.inputmethod.japanese.protobuf";
@@ -556,7 +555,7 @@ message Capability {
       [default = NO_TEXT_DELETION_CAPABILITY];
 }
 
-// Next ID: 157
+// Next ID: 162
 // Bundles together some Android experiment flags so that they can be easily
 // retrieved throughout the native code.  These flags are generally specific to
 // the decoder, and are made available when the decoder is initialized.
@@ -573,6 +572,20 @@ message DecoderExperimentParams {
   }
   // Bitmap of enabled variation character types.
   optional uint32 variation_character_types = 8 [default = 0];
+
+  // If true, the system dictionary does not expand the keys for the kana
+  // modifier insensitive lookup (e.g. "かつこう" -> "学校"), i.e., no
+  // candidates with KEY_EXPANDED_IN_DICTIONARY are generated. This does not
+  // change ConversionRequest::IsKanaModifierInsensitiveConversion() nor the
+  // kana modifier insensitive corrections of the typing corrector.
+  optional bool disable_kana_modifier_insensitive_dictionary_lookup = 160
+      [default = false];
+
+  // Minimum key length (in characters) to run the typing correction in mixed
+  // conversion. When zero or negative, 3 is used. For keys shorter than 3
+  // characters, only corrections are used, not completions (see also
+  // typing_completion_start_length).
+  optional int32 typing_correction_min_key_length = 161 [default = 0];
 
   // Enables final results reranking against literal results.
   // If zero, the previous implementation is used.
@@ -591,8 +604,6 @@ message DecoderExperimentParams {
   // the maximum number of typing corrections used for query lookup.
   // When zero, typing_correction is not used.
   optional int32 typing_correction_apply_user_history_size = 85 [default = 0];
-
-  optional bool disable_zero_query_suffix_prediction = 36 [default = false];
 
   // Changes the size of history with character coverage.
   optional int32 user_history_prediction_max_char_coverage = 82 [default = 0];
@@ -664,15 +675,9 @@ message DecoderExperimentParams {
   optional int32 disable_legacy_rewriter_in_all_conversion_mode = 155
       [default = 0];
 
-  // Use NextTopStates instead of NextStates in Predictor.
-  optional bool ngram_use_next_top_states = 149 [default = true];
-
   // Transition cost bonus for particle omission (e.g. "さかなくう" ->
   // "魚食う"). This is used for experiments to improve core LM conversion.
-  optional int32 particle_omission_transition_cost_bonus = 150 [default = 0];
-
-  // Use precomputed top transitions in NgramFst::NextTopStates.
-  optional bool ngram_use_precomputed_top_states = 151 [default = false];
+  optional int32 particle_omission_transition_cost_bonus = 150 [default = 1000];
 
   // If true, suppresses calling the converter (ConverterInterface) in
   // RealtimeDecoder.
@@ -685,6 +690,15 @@ message DecoderExperimentParams {
 
   // If true, enables multi-segment candidate generation.
   optional bool enable_multi_segment_candidate = 156 [default = false];
+
+  // If true, enables day-of-week zero-query prediction after committing a date
+  // expression (e.g., "9/16" -> " (水)").
+  optional bool enable_weekday_zero_query_prediction = 157 [default = false];
+
+  // Bit fields to disable individual feature groups of
+  // UserSegmentHistoryRewriter for ablation experiments. 0 keeps the current
+  // behavior. See UserSegmentHistoryRewriter::Mode for the bit definitions.
+  optional int32 disable_user_segment_history_rewriter_mode = 158 [default = 0];
 }
 
 // Clients' request to the server.
@@ -947,7 +961,7 @@ message Request {
   // necessarily mutually exclusive. However, the current implementation in
   // NormalizationRewriter assumes they are mutually exclusive.
   // LINT.IfChange
-  // Next ID: 15
+  // Next ID: 16
   enum AdditionalRenderableCharacterGroup {
     // Do not use this case. This case is reserved for future usage.
     // Because 0th element in enum is used as default value, in order to prevend
@@ -988,6 +1002,8 @@ message Request {
     EMOJI_16_0 = 13;
     // Emoji 17.0, released Octorber 2025
     EMOJI_17_0 = 14;
+    // Emoji 18.0, released September 2026
+    EMOJI_18_0 = 15;
 
     // Additional Hieroglyphs (U+13000 ~ U+1342E)
     // Unicode 5.2, released October 2009
@@ -1088,8 +1104,8 @@ message Input {
     // clear user prediction data
     CLEAR_USER_PREDICTION = 12;
 
-    // clear unused prediction
-    CLEAR_UNUSED_USER_PREDICTION = 16;
+    reserved 16;
+    reserved "CLEAR_UNUSED_USER_PREDICTION";
 
     // clean up sessions
     // shutdwon if session is empty and
@@ -1127,8 +1143,8 @@ message Input {
 
     GET_SERVER_VERSION = 19;
 
-    // Import user dictionary from client.
-    IMPORT_USER_DICTIONARY = 31;
+    reserved 31;
+    reserved "IMPORT_USER_DICTIONARY";
 
     // Add a specific entry to the user history storage.
     ADD_USER_HISTORY = 32;
@@ -1196,9 +1212,7 @@ message Input {
   repeated TouchEvent touch_events = 12;
 
   reserved 13;  // deprecated user_dictionary_command
-
-  optional mozc.user_dictionary.UserDictionaryImportData
-      user_dictionary_import_data = 17;
+  reserved 17;  // deprecated user_dictionary_import_data
 
   // A flag to control if the server should return suggest-results or not.
   // If this is set to false, regardless of other configurations,

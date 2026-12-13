@@ -57,9 +57,9 @@ class Predictor : public PredictorInterface {
             std::unique_ptr<PredictorInterface> dictionary_predictor,
             std::unique_ptr<PredictorInterface> user_history_predictor);
 
-  std::vector<Result> Predict(const ConversionRequest& request) const;
+  std::vector<Result> Predict(const ConversionRequest& request) const override;
 
-  std::vector<Result> Convert(const ConversionRequest& request) const;
+  std::vector<Result> Convert(const ConversionRequest& request) const override;
 
   absl::string_view GetPredictorName() const override { return "Predictor"; }
 
@@ -75,9 +75,6 @@ class Predictor : public PredictorInterface {
 
   // Clears all history data of UserHistoryPredictor.
   bool ClearAllHistory() override;
-
-  // Clears unused history data of UserHistoryPredictor.
-  bool ClearUnusedHistory() override;
 
   // Clears a specific user history data of UserHistoryPredictor.
   bool ClearHistoryEntry(absl::string_view key,

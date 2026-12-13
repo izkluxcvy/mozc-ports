@@ -46,6 +46,7 @@
 #include "absl/log/log.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
+#include "base/port.h"
 #include "base/text_normalizer.h"
 #include "base/util.h"
 #include "base/vlog.h"
@@ -846,14 +847,16 @@ bool EngineConverter::CommitSuggestionById(const int id,
 void EngineConverter::CommitHeadToFocusedSegments(
     const composer::Composer& composer, const commands::Context& context,
     size_t* consumed_key_size) {
-  CommitSegmentsInternal(composer, context, segment_index_ + 1,
+  CommitSegmentsInternal(composer, context,
+                         segment_index_ + GetSegmentSpan(segment_index_),
                          consumed_key_size);
 }
 
 void EngineConverter::CommitFirstSegment(const composer::Composer& composer,
                                          const commands::Context& context,
                                          size_t* consumed_key_size) {
-  CommitSegmentsInternal(composer, context, 1, consumed_key_size);
+  CommitSegmentsInternal(composer, context, GetSegmentSpan(0),
+                         consumed_key_size);
 }
 
 void EngineConverter::CommitSegmentsInternal(const composer::Composer& composer,
@@ -889,16 +892,15 @@ void EngineConverter::CommitSegmentsInternal(const composer::Composer& composer,
     return;
   }
 
-  std::vector<size_t> candidate_ids;
   for (size_t i = 0; i < segments_to_commit; ++i) {
-    // Get the i-th (0 origin) conversion segment and the selected candidate.
-    const Segment& segment = segments_.conversion_segment(i);
-
     // Accumulate the size of i-th segment's key.
     // The caller will remove corresponding characters from the composer.
-    *consumed_key_size += segment.key_len();
+    *consumed_key_size += segments_.conversion_segment(i).key_len();
+  }
 
-    // Collect candidate's id for each segment.
+  std::vector<size_t> candidate_ids;
+  for (size_t i = 0; i < segments_to_commit; i += GetSegmentSpan(i)) {
+    // Collect candidate's id for each logical segment.
     candidate_ids.push_back(GetCandidateIndexForConverter(i));
   }
   if (!converter_->CommitSegments(&segments_, candidate_ids)) {
@@ -1022,8 +1024,16 @@ void EngineConverter::SegmentFocusRight() {
 }
 
 void EngineConverter::SegmentFocusLast() {
-  const size_t r_edge = segments_.conversion_segments_size() - 1;
-  SegmentFocusInternal(r_edge);
+  // With multi-segment candidates, the last logical segment's start index is
+  // not necessarily `segments_.conversion_segments_size() - 1`. Traverse from
+  // the beginning using segment spans to find the start index of the last
+  // logical segment.
+  size_t last = 0;
+  for (size_t i = 0; i < segments_.conversion_segments_size();
+       i += GetSegmentSpan(i)) {
+    last = i;
+  }
+  SegmentFocusInternal(last);
 }
 
 void EngineConverter::SegmentFocusLeft() {
@@ -1302,7 +1312,12 @@ void EngineConverter::FillOutput(const composer::Composer& composer,
   // All candidate words
   if (CheckState(SUGGESTION | PREDICTION | CONVERSION)) {
     FillAllCandidateWords(output->mutable_all_candidate_words());
-    if (request_->fill_incognito_candidate_words()) {
+    // The bounds check must happen before mutable_incognito_candidate_words()
+    // so that the field is not materialized (and hence
+    // has_incognito_candidate_words() stays false) when the incognito
+    // prediction produced no segments.
+    if (request_->fill_incognito_candidate_words() &&
+        segment_index_ < incognito_segments_.conversion_segments_size()) {
       FillIncognitoCandidateWords(output->mutable_incognito_candidate_words());
     }
   }
@@ -1570,7 +1585,7 @@ void EngineConverter::AppendCandidateList() {
     // always display the candidate to let user know the
     // miss spelled candidate.
     if (i < 10 && (segment.candidate(i).attributes &
-                   converter::Attribute::SPELLING_CORRECTION)) {
+                   converter::Attribute::READING_CORRECTION)) {
       candidate_list_visible_ = true;
     }
   }
@@ -1658,8 +1673,11 @@ const converter::Candidate& EngineConverter::GetSelectedCandidate(
 size_t EngineConverter::GetSegmentSpan(const size_t segment_index) const {
   const converter::Candidate& candidate = GetSelectedCandidate(segment_index);
   const size_t count = candidate.effective_converted_segment_count();
-  if (segment_index < segment_index_ &&
-      segment_index + count > segment_index_) {
+  if (segment_index < segment_index_ && segment_index + count > segment_index_)
+      [[unlikely]] {
+    LOG(DFATAL) << "segment_index_ (" << segment_index_
+                << ") falls inside segment " << segment_index << "'s span ("
+                << count << ")";
     return segment_index_ - segment_index;
   }
   return count;
@@ -1692,16 +1710,15 @@ void EngineConverter::FillCandidateWindow(
 
   // The position to display the candidate window.
   size_t position = 0;
-  std::string conversion;
   for (size_t i = 0; i < segment_index_; i += GetSegmentSpan(i)) {
     position += Util::CharsLen(GetSelectedCandidate(i).value);
   }
 
   // Temporarily added to see if this condition is really satisfied in the
   // real world or not.
-#ifdef CHANNEL_DEV
-  CHECK_LT(0, segments_.conversion_segments_size());
-#endif  // CHANNEL_DEV
+  if constexpr (port::IsChannelDev()) {
+    CHECK_LT(0, segments_.conversion_segments_size());
+  }
   if (segment_index_ >= segments_.conversion_segments_size()) {
     LOG(WARNING) << "Invalid segment_index_: " << segment_index_
                  << ", segments_size: " << segments_.conversion_segments_size();
@@ -1806,6 +1823,11 @@ void EngineConverter::FillAllCandidateWords(
 
 void EngineConverter::FillIncognitoCandidateWords(
     commands::CandidateList* candidates) const {
+  // |incognito_segments_| can be empty when the incognito prediction failed
+  // to produce suggestions (e.g. no user history in incognito mode).  The
+  // caller (FillOutput) checks the size before materializing the output field,
+  // so this precondition is guaranteed to hold here.
+  DCHECK_LT(segment_index_, incognito_segments_.conversion_segments_size());
   const Segment& segment =
       incognito_segments_.conversion_segment(segment_index_);
   for (size_t i = 0; i < segment.candidates_size(); ++i) {

@@ -40,11 +40,15 @@
 #include <utility>
 #include <vector>
 
+#include "absl/container/flat_hash_set.h"
 #include "absl/flags/flag.h"
 #include "absl/log/log.h"
 #include "absl/random/random.h"
+#include "absl/strings/string_view.h"
 #include "absl/time/time.h"
+#include "absl/types/span.h"
 #include "base/clock.h"
+#include "base/port.h"
 #include "base/stopwatch.h"
 #include "base/version.h"
 #include "base/vlog.h"
@@ -55,7 +59,6 @@
 #include "protocol/commands.pb.h"
 #include "protocol/config.pb.h"
 #include "protocol/engine_builder.pb.h"
-#include "protocol/user_dictionary_storage.pb.h"
 #include "session/common.h"
 #include "session/keymap.h"
 #include "session/session.h"
@@ -109,16 +112,17 @@ bool IsApplicationAlive(const session::Session* session) {
   // Here, we want to kill the session only when the target thread/process
   // are terminated with 100% probability. Otherwise, it's better to do
   // nothing to prevent any side effects.
-#ifdef _WIN32
-  if (info.has_thread_id()) {
-    return Process::IsThreadAlive(static_cast<size_t>(info.thread_id()), true);
+  if constexpr (port::IsWindows()) {
+    if (info.has_thread_id()) {
+      return Process::IsThreadAlive(static_cast<size_t>(info.thread_id()),
+                                    true);
+    }
+  } else {
+    if (info.has_process_id()) {
+      return Process::IsProcessAlive(static_cast<size_t>(info.process_id()),
+                                     true);
+    }
   }
-#else   // _WIN32
-  if (info.has_process_id()) {
-    return Process::IsProcessAlive(static_cast<size_t>(info.process_id()),
-                                   true);
-  }
-#endif  // _WIN32
 #endif  // MOZC_DISABLE_SESSION_WATCHDOG
   return true;
 }
@@ -135,6 +139,11 @@ SessionHandler::SessionHandler(std::unique_ptr<EngineInterface> engine)
   request_ = std::make_shared<commands::Request>();
   config_ = config::ConfigHandler::GetSharedConfig();
   key_map_manager_ = std::make_shared<keymap::KeyMapManager>(*config_);
+  // Mobile builds currently allow all reload paths by default, whereas
+  // ChromeOS configures its allowed dictionary path at the caller site.
+  if constexpr (port::IsAndroid() || port::IsIos()) {
+    SetAllowedEngineReloadPaths({kAllowAllEngineReloadPaths});
+  }
 
   if (absl::GetFlag(FLAGS_restricted)) {
     MOZC_VLOG(1) << "Server starts with restricted mode";
@@ -171,6 +180,14 @@ void SessionHandler::StartWatchDog() {
         absl::Seconds(absl::GetFlag(FLAGS_watch_dog_interval)));
   }
 #endif  // MOZC_DISABLE_SESSION_WATCHDOG
+}
+
+void SessionHandler::SetAllowedEngineReloadPaths(
+    absl::Span<const absl::string_view> paths) {
+  allowed_engine_reload_paths_.clear();
+  for (const absl::string_view path : paths) {
+    allowed_engine_reload_paths_.emplace(path);
+  }
 }
 
 void SessionHandler::UpdateSessions(
@@ -256,13 +273,12 @@ bool SessionHandler::ClearUserPrediction(commands::Command* command) {
   return true;
 }
 
-bool SessionHandler::ClearUnusedUserPrediction(commands::Command* command) {
-  MOZC_VLOG(1) << "Clearing unused user prediction";
-  engine_->ClearUnusedUserPrediction();
-  return true;
-}
-
 bool SessionHandler::AddUserHistory(commands::Command* command) {
+  if (config_->incognito_mode() ||
+      config_->history_learning_level() != config::Config::DEFAULT_HISTORY ||
+      !config_->use_history_suggest()) {
+    return false;
+  }
   const auto& user_history_data = command->input().user_history_data();
   return engine_->AddUserHistory(user_history_data.key(),
                                  user_history_data.value());
@@ -341,9 +357,6 @@ bool SessionHandler::EvalCommand(commands::Command* command) {
     case commands::Input::CLEAR_USER_PREDICTION:
       eval_succeeded = ClearUserPrediction(command);
       break;
-    case commands::Input::CLEAR_UNUSED_USER_PREDICTION:
-      eval_succeeded = ClearUnusedUserPrediction(command);
-      break;
     case commands::Input::GET_CONFIG:
       eval_succeeded = GetConfig(command);
       break;
@@ -364,9 +377,6 @@ bool SessionHandler::EvalCommand(commands::Command* command) {
       break;
     case commands::Input::CLEANUP:
       eval_succeeded = Cleanup(command);
-      break;
-    case commands::Input::IMPORT_USER_DICTIONARY:
-      eval_succeeded = ImportUserDictionary(command);
       break;
     case commands::Input::ADD_USER_HISTORY:
       eval_succeeded = AddUserHistory(command);
@@ -631,37 +641,22 @@ bool SessionHandler::Cleanup(commands::Command* command) {
   return true;
 }
 
-bool SessionHandler::ImportUserDictionary(commands::Command* command) {
-  if (!command->input().has_user_dictionary_import_data()) {
-    return false;
-  }
-
-  auto* user_dictionary_import_data =
-      command->mutable_input()->mutable_user_dictionary_import_data();
-
-  if (!user_dictionary_import_data ||
-      !user_dictionary_import_data->has_dictionary_name() ||
-      !user_dictionary_import_data->has_data()) {
-    return false;
-  }
-
-  // ImportUserDictionary is async. It returns immediately.
-  engine_->ImportUserDictionary(
-      std::move(*user_dictionary_import_data->mutable_dictionary_name()),
-      std::move(*user_dictionary_import_data->mutable_data()));
-
-  // Since `data` is moved, clear the proto for safety.
-  command->mutable_input()->clear_user_dictionary_import_data();
-
-  return true;
+bool SessionHandler::IsEngineReloadPathAllowed(absl::string_view path) const {
+  return allowed_engine_reload_paths_.contains(kAllowAllEngineReloadPaths) ||
+         allowed_engine_reload_paths_.contains(path);
 }
 
 bool SessionHandler::SendEngineReloadRequest(commands::Command* command) {
   if (!command->input().has_engine_reload_request()) {
     return false;
   }
-  if (!engine_->SendEngineReloadRequest(
-          command->input().engine_reload_request())) {
+  const EngineReloadRequest& request = command->input().engine_reload_request();
+  if (!IsEngineReloadPathAllowed(request.file_path())) {
+    DLOG(WARNING) << "SEND_ENGINE_RELOAD_REQUEST is rejected for path: "
+                  << request.file_path();
+    return NoOperation(command);
+  }
+  if (!engine_->SendEngineReloadRequest(request)) {
     return false;
   }
   command->mutable_output()->mutable_engine_reload_response()->set_status(
@@ -675,8 +670,13 @@ bool SessionHandler::ReloadSupplementalModel(commands::Command* command) {
   if (!command->input().has_engine_reload_request()) {
     return false;
   }
-  if (!engine_->SendSupplementalModelReloadRequest(
-          command->input().engine_reload_request())) {
+  const EngineReloadRequest& request = command->input().engine_reload_request();
+  if (!IsEngineReloadPathAllowed(request.file_path())) {
+    DLOG(WARNING) << "RELOAD_SUPPLEMENTAL_MODEL is rejected for path: "
+                  << request.file_path();
+    return NoOperation(command);
+  }
+  if (!engine_->SendSupplementalModelReloadRequest(request)) {
     return false;
   }
   command->mutable_output()->mutable_engine_reload_response()->set_status(

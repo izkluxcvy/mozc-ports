@@ -30,7 +30,6 @@
 #include "prediction/zero_query_decoder.h"
 
 #include <algorithm>
-#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -41,11 +40,13 @@
 #include "absl/strings/ascii.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
+#include "absl/time/civil_time.h"
 #include "absl/types/span.h"
+#include "base/date_util.h"
 #include "base/japanese_util.h"
 #include "base/number_util.h"
 #include "base/util.h"
-#include "dictionary/dictionary_interface.h"
+#include "converter/attribute.h"
 #include "dictionary/dictionary_token.h"
 #include "engine/modules.h"
 #include "prediction/decoder_util.h"
@@ -53,20 +54,11 @@
 #include "prediction/zero_query_dict.h"
 #include "protocol/commands.pb.h"
 #include "request/conversion_request.h"
-#include "request/request_util.h"
-#include "transliteration/transliteration.h"
 
 namespace mozc::prediction {
 namespace {
 
-using ::mozc::dictionary::DictionaryInterface;
 using ::mozc::dictionary::Token;
-
-bool IsZeroQuerySuffixPredictionDisabled(const ConversionRequest& request) {
-  return request.request()
-      .decoder_experiment_params()
-      .disable_zero_query_suffix_prediction();
-}
 
 // Returns the normalized number history if `request` contains it.
 // Note:
@@ -96,48 +88,14 @@ bool IsEmailPrefix(absl::string_view str) {
   return str.ends_with('@') && mozc::Util::IsAscii(str);
 }
 
-class SuffixLookupCallback : public DictionaryInterface::Callback {
- public:
-  SuffixLookupCallback(PredictionTypes types, size_t limit, int zip_code_id,
-                       int unknown_id, std::vector<Result>* results)
-      : types_(types),
-        limit_(limit),
-        zip_code_id_(zip_code_id),
-        unknown_id_(unknown_id),
-        results_(results) {}
-
-  ResultType OnToken(absl::string_view key, absl::string_view expanded_new_key,
-                     const Token& token) override {
-    if (token.lid == zip_code_id_ || token.lid == unknown_id_) {
-      return TRAVERSE_CONTINUE;
-    }
-    Result result;
-    result.InitializeByTokenAndTypes(token, types_);
-    results_->emplace_back(std::move(result));
-    if (results_->size() >= limit_) {
-      return TRAVERSE_DONE;
-    }
-    return TRAVERSE_CONTINUE;
-  }
-
- private:
-  const PredictionTypes types_;
-  const size_t limit_;
-  const int zip_code_id_;
-  const int unknown_id_;
-  std::vector<Result>* results_;
-};
-
 }  // namespace
 
 ZeroQueryDecoder::ZeroQueryDecoder(const engine::Modules& modules)
     : modules_(modules),
       zero_query_dict_(modules.GetZeroQueryDict()),
       zero_query_number_dict_(modules.GetZeroQueryNumberDict()),
-      suffix_dictionary_(modules.GetSuffixDictionary()),
-      counter_suffix_word_id_(modules.GetPosMatcher().GetCounterSuffixWordId()),
-      zip_code_id_(modules.GetPosMatcher().GetZipcodeId()),
-      unknown_id_(modules.GetPosMatcher().GetUnknownId()) {}
+      counter_suffix_word_id_(
+          modules.GetPosMatcher().GetCounterSuffixWordId()) {}
 
 std::vector<Result> ZeroQueryDecoder::Decode(
     const ConversionRequest& request) const {
@@ -162,14 +120,18 @@ std::vector<Result> ZeroQueryDecoder::Decode(
   // 1. Supplemental model.
   modules_.GetSupplementalModel().Predict(request, results);
 
-  // 2. Zero query number dictionary(data / zero_query / zero_query_number.def)
+  // 2. Zero query weekday prediction.
+  // "9/16" -> " (水)"
+  AggregateWeekdayZeroQuery(request, &results);
+
+  // 3. Zero query number dictionary(data / zero_query / zero_query_number.def)
   // "30" -> "年"
-  // TOOD(taku): Consider to aggregate other candidates.
+  // TODO(taku): Consider to aggregate other candidates.
   if (AggregateNumberZeroQuery(request, &results)) {
     return results;
   }
 
-  // 3. Zero query dictionary (data/zero_query/zero_query.def)
+  // 4. Zero query dictionary (data/zero_query/zero_query.def)
   // "あけまして" -> "おめでとうございます”
   constexpr uint16_t kId = 0;  // EOS
   GetZeroQueryCandidatesForKey(request, history_value, zero_query_dict_, kId,
@@ -182,46 +144,107 @@ std::vector<Result> ZeroQueryDecoder::Decode(
                                  &results);
   }
 
-  // 4. English decoder.
+  // 5. English decoder.
   modules_.GetSupplementalModel().DecodeEnglish(request, results);
 
-  // We do not want zero query results from suffix dictionary for Latin
-  // input mode. For example, we do not need "です", "。" just after "when".
-  if (request_util::IsLatinInputMode(request)) {
-    return results;
+  return results;
+}
+
+bool ZeroQueryDecoder::AggregateWeekdayZeroQuery(
+    const ConversionRequest& request, std::vector<Result>* results) const {
+  DCHECK(results);
+  if (!request.request()
+           .decoder_experiment_params()
+           .enable_weekday_zero_query_prediction()) {
+    return false;
   }
 
-  // We do not want zero query results from suffix dictionary if the request
-  // does not have the history POS information.
-  // (b/475682454): Context does not have POS information. Suffix dictionary
-  // may generate noisy predictions.
-  if (request.converter_history_rid() == 0) {
-    return results;
+  const absl::string_view last_history_value =
+      request.converter_history_value(1);
+  const absl::string_view full_history_value =
+      request.converter_history_value(-1);
+  const absl::string_view preceding_text = request.context().preceding_text();
+
+  // If the committed history or surrounding context already ends with a
+  // weekday expression (e.g., immediately after selecting " (水)" following
+  // "9/16"), suppress weekday prediction and remove any redundant weekday or
+  // open-parenthesis candidates from `results` so that weekday candidates are
+  // not suggested repeatedly.
+  if (EndsWithWeekdayExpression(last_history_value) ||
+      EndsWithWeekdayExpression(full_history_value) ||
+      (last_history_value.empty() &&
+       EndsWithWeekdayExpression(preceding_text))) {
+    std::erase_if(*results, [](const Result& r) {
+      return IsRedundantForWeekdayPrediction(r.value);
+    });
+    return false;
   }
 
-  // 5. Zero query suffix dictionary.
-  //    "東京" -> "は"
-  if (results.empty() || !IsZeroQuerySuffixPredictionDisabled(request) ||
-      request_util::IsHandwriting(request)) {
-    // Uses larger cutoff (kPredictionMaxResultsSize) in order to consider
-    // all suffix entries.
-    const auto [base, expanded] = request.composer().GetQueriesForPrediction();
-    if (expanded.empty()) {
-      SuffixLookupCallback callback(SUFFIX, kPredictionMaxResultsSize,
-                                    zip_code_id_, unknown_id_, &results);
-      suffix_dictionary_.LookupPredictive(base, request.options(), &callback);
-    } else {
-      for (absl::string_view expanded_char : expanded) {
-        const std::string request_key = absl::StrCat(base, expanded_char);
-        SuffixLookupCallback callback(SUFFIX, kPredictionMaxResultsSize,
-                                      zip_code_id_, unknown_id_, &results);
-        suffix_dictionary_.LookupPredictive(request_key, request.options(),
-                                            &callback);
+  std::optional<absl::Weekday> weekday_opt;
+  if (last_history_value.empty()) {
+    weekday_opt = date_util::GetWeekdayFromTrailingDate(preceding_text);
+  } else {
+    weekday_opt = date_util::GetWeekdayFromTrailingDate(last_history_value);
+    if (!weekday_opt.has_value() && full_history_value != last_history_value) {
+      weekday_opt = date_util::GetWeekdayFromTrailingDate(full_history_value);
+    }
+    if (!weekday_opt.has_value() && !preceding_text.empty() &&
+        !EndsWithWeekdayExpression(preceding_text)) {
+      // On keyboards where '/' is committed directly to the editor while
+      // digits go through Mozc composition (e.g., Gboard's ?123 digit
+      // keyboard), typing "9/16" clears converter history on "9/" (because
+      // HistoryReconstructor rejects '/') and leaves `preceding_text` = "9/"
+      // and `last_history_value` = "16". Alternatively, if HistoryReconstructor
+      // ran on "9/16", `preceding_text` is "9/16" and `last_history_value` is
+      // "16".
+      if (preceding_text.ends_with(last_history_value)) {
+        weekday_opt = date_util::GetWeekdayFromTrailingDate(preceding_text);
+      } else {
+        weekday_opt = date_util::GetWeekdayFromTrailingDate(
+            absl::StrCat(preceding_text, last_history_value));
       }
     }
   }
+  if (!weekday_opt.has_value()) {
+    return false;
+  }
 
-  return results;
+  // Remove any hallucinated weekday or redundant open-parenthesis candidates
+  // generated by statistical language models (N-gram / neural LM) prior to
+  // date zero-query decoding.
+  std::erase_if(*results, [](const Result& r) {
+    return IsRedundantForWeekdayPrediction(r.value);
+  });
+
+  const absl::string_view short_wd =
+      date_util::GetShortWeekdayString(*weekday_opt);
+  const absl::string_view short_wd_reading =
+      date_util::GetShortWeekdayReading(*weekday_opt);
+  if (short_wd.empty() || short_wd_reading.empty()) {
+    return false;
+  }
+
+  // Assign BOS/EOS POS (0) like general zero-query dictionary candidates and a
+  // lower wcost so that the day-of-week candidate consistently ranks first
+  // after both slash dates ("9/16") and Kanji dates ("9月16日"). Also set
+  // DISABLE_RESCORING so that neural LM rescoring does not overwrite this
+  // deterministic candidate's cost or demote it below general suffixes, and
+  // NO_LEARNING so dynamic date-to-weekday pairs are not persisted in user
+  // history.
+  constexpr int kWeekdayWcost = -500;
+  constexpr uint16_t kEosId = 0;
+  Result result;
+  result.SetTypesAndTokenAttributes(SUFFIX, Token::NONE);
+  result.attributes |= converter::Attribute::NO_LEARNING |
+                       converter::Attribute::DISABLE_RESCORING;
+  result.key = std::string(short_wd_reading);
+  result.value = absl::StrCat(" (", short_wd, ")");
+  result.wcost = kWeekdayWcost;
+  result.lid = kEosId;
+  result.rid = kEosId;
+  results->emplace_back(std::move(result));
+
+  return true;
 }
 
 // Returns true if we add zero query result.

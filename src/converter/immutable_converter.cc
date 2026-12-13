@@ -34,7 +34,6 @@
 #include <climits>
 #include <cstddef>
 #include <cstdint>
-#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -51,6 +50,7 @@
 #include "absl/types/span.h"
 #include "base/container/trie.h"
 #include "base/japanese_util.h"
+#include "base/port.h"
 #include "base/strings/unicode.h"
 #include "base/util.h"
 #include "base/vlog.h"
@@ -71,8 +71,6 @@
 #include "dictionary/pos_group.h"
 #include "dictionary/pos_matcher.h"
 #include "engine/modules.h"
-#include "protocol/commands.pb.h"
-#include "protocol/config.pb.h"
 #include "request/options.h"
 
 namespace mozc {
@@ -102,14 +100,14 @@ class KeyCorrectedNodeListBuilder : public BaseNodeListBuilder {
         key_corrector_(key_corrector) {}
 
   ResultType OnToken(absl::string_view key, absl::string_view actual_key,
-                     const Token& token) override {
+                     Token token) override {
     const size_t offset =
         key_corrector_.GetOriginalOffset(pos_, token.key.size());
     if (!KeyCorrector::IsValidPosition(offset) || offset == 0) {
       return TRAVERSE_NEXT_KEY;
     }
-    Node* node = NewNodeFromToken(token);
-    node->key.assign(original_lookup_key_.data() + pos_, offset);
+    Node* node = NewNodeFromToken(std::move(token));
+    node->key.assign(original_lookup_key_, pos_, offset);
     node->wcost += KeyCorrector::GetCorrectedCostPenalty(node->key);
     AppendToResult(node);
     return TRAVERSE_CONTINUE;
@@ -142,8 +140,8 @@ void InsertCorrectedNodes(size_t pos, absl::string_view key,
 bool IsNumber(const char c) { return c >= '0' && c <= '9'; }
 
 bool ContainsWhiteSpacesOnly(const absl::string_view s) {
-  for (ConstChar32Iterator iter(s); !iter.Done(); iter.Next()) {
-    switch (iter.Get()) {
+  for (const char32_t codepoint : Utf8AsChars32(s)) {
+    switch (codepoint) {
       case 0x09:    // TAB
       case 0x20:    // Half-width space
       case 0x3000:  // Full-width space
@@ -182,6 +180,10 @@ void NormalizeHistorySegments(Segments* segments) {
     }
 
     Candidate* c = segment.mutable_candidate(0);
+    const size_t original_key_size = c->key.size();
+    const size_t original_value_size = c->value.size();
+    const size_t original_content_key_size = c->content_key.size();
+    const size_t original_content_value_size = c->content_value.size();
     absl::string_view history_key =
         (c->key.size() > segment.key().size()) ? c->key : segment.key();
     const std::string value = c->value;
@@ -208,6 +210,12 @@ void NormalizeHistorySegments(Segments* segments) {
       c->value = key;
       c->content_value = key;
       c->content_key = key;
+    }
+    if (c->key.size() != original_key_size ||
+        c->value.size() != original_value_size ||
+        c->content_key.size() != original_content_key_size ||
+        c->content_value.size() != original_content_value_size) {
+      c->inner_segment_boundary.clear();
     }
   }
 }
@@ -284,7 +292,6 @@ class FirstInnerSegmentCandidateChecker {
 
 ImmutableConverter::ImmutableConverter(const engine::Modules& modules)
     : dictionary_(modules.GetDictionary()),
-      suffix_dictionary_(modules.GetSuffixDictionary()),
       user_dictionary_(modules.GetUserDictionary()),
       connector_(modules.GetConnector()),
       segmenter_(modules.GetSegmenter()),
@@ -1421,7 +1428,6 @@ void ImmutableConverter::Resegment(const Segments& segments,
   }
 }
 
-
 bool ImmutableConverter::IsSegmentEndNode(const ConversionOptions& options,
                                           const Segments& segments,
                                           const Node* node,
@@ -1772,19 +1778,18 @@ bool ImmutableConverter::Convert(const ConversionOptions& options,
 
 bool ImmutableConverter::Convert(const ConversionOptions& options,
                                  Segments* segments) const {
-#if defined(__ANDROID__) || defined(_WIN32) || defined(__APPLE__)
-  // These platforms run the converter persistently on the same thread. Using
-  // thread_local allows the Lattice to be reused, which improves the
-  // performance. It's better not to use thread_local in general case as
-  // creating thread_local per thread has more performance penalty.
-  // TODO(all): Re-evaluate this implementation if we run converter on
-  // multi-threaded environment.
-  thread_local Lattice lattice;
-#else   // defined(__ANDROID__) || defined(_WIN32) || defined(__APPLE__)
-  Lattice lattice;
-#endif  // defined(__ANDROID__) || defined(_WIN32) || defined(__APPLE__)
-
-  return Convert(options, segments, &lattice);
+  if constexpr (port::IsAndroid() || port::IsWindows() || port::IsAppleBase()) {
+    // These platforms run the converter persistently on the same thread. Using
+    // thread_local allows the Lattice to be reused, which improves the
+    // performance. It's better not to use thread_local in general case as
+    // creating thread_local per thread has more performance penalty.
+    // TODO(all): Re-evaluate this implementation if we run converter on
+    // multi-threaded environment.
+    return Convert(options, segments, &Lattice::GetThreadLocal());
+  } else {
+    Lattice lattice;
+    return Convert(options, segments, &lattice);
+  }
 }
 
 }  // namespace mozc

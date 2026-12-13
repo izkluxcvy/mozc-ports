@@ -47,7 +47,6 @@
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
 #include "base/container/serialized_string_array.h"
-#include "base/strings/assign.h"
 #include "protocol/user_dictionary_storage.pb.h"
 
 namespace mozc {
@@ -78,12 +77,7 @@ void UserPos::InitPosList() {
     if (!seen.insert(token.pos_index).second) {
       continue;
     }
-    const absl::string_view pos = string_array_[token.pos_index];
-    if (pos == "名詞") {
-      // "名詞" is the default POS.
-      pos_list_default_index_ = pos_list_.size();
-    }
-    pos_list_.push_back(std::string(pos));
+    pos_list_.push_back(std::string(string_array_[token.pos_index]));
   }
   pos_list_.shrink_to_fit();
 
@@ -123,8 +117,7 @@ std::optional<uint16_t> UserPos::GetPosIds(absl::string_view pos) const {
 
 std::vector<UserPos::Token> UserPos::GetTokens(
     absl::string_view key, absl::string_view value,
-    user_dictionary::UserDictionary::PosType pos_type,
-    absl::string_view locale) const {
+    user_dictionary::UserDictionary::PosType pos_type) const {
   if (key.empty() || value.empty() ||
       !user_dictionary::UserDictionary::PosType_IsValid(pos_type)) {
     return {};
@@ -137,21 +130,13 @@ std::vector<UserPos::Token> UserPos::GetTokens(
 
   std::vector<Token> tokens(token_array_index.size());
 
-  const bool is_non_ja_locale = !locale.empty() && !locale.starts_with("ja");
-
-  uint8_t attributes = 0;
-  if (is_non_ja_locale) {
-    attributes |= UserPos::Token::NON_JA_LOCALE;
-  }
-
   const TokenArrayData first = GetTokenArrayData(token_array_index.front());
   auto dest = tokens.begin();
 
   if (tokens.size() == 1) {  // no conjugation
-    strings::Assign(dest->key, key);
-    strings::Assign(dest->value, value);
+    dest->key = key;
+    dest->value = value;
     dest->id = first.conjugation_id;
-    dest->attributes = attributes;
     dest->set_pos_type(pos_type);
   } else {
     // expand all other forms
@@ -175,7 +160,6 @@ std::vector<UserPos::Token> UserPos::GetTokens(
       dest->key = absl::StrCat(key_stem, key_suffix);
       dest->value = absl::StrCat(value_stem, value_suffix);
       dest->id = src.conjugation_id;
-      dest->attributes = attributes;
       dest->set_pos_type(pos_type);
       ++dest;
     }
@@ -196,20 +180,29 @@ absl::string_view UserPos::GetStringPosType(
 // static
 uint16_t UserPos::GetCostFromPosType(
     user_dictionary::UserDictionary::PosType pos_type, int cost_penalty) {
+  if (pos_type == user_dictionary::UserDictionary::ABBREVIATION) {
+    return kPosTypeStringTable[pos_type].second;  // Always 200
+  }
   int cost = 0;
   if (user_dictionary::UserDictionary::PosType_IsValid(pos_type)) {
     cost = kPosTypeStringTable[pos_type].second;
   }
+  static constexpr int kDefaultCost = 5000;
   if (cost == 0) {
     // When cost is 0 in user_pos.def (e.g. verbs/adjectives), a large default
     // cost is used. In this case, no extra entry count penalty needs to be
     // added.
-    static constexpr uint16_t kDefaultCost = 5000;
     return kDefaultCost;
   }
-  // Cost is explicitly defined in user_pos.def (> 0). Apply entry count
-  // cost_penalty.
-  return cost + cost_penalty;
+  // Gradually phase out the per-POS discount (kStandardCost - cost) as
+  // cost_penalty approaches kStandardCost (2500), so all POS types smoothly
+  // converge to 5000 without a step jump, and continue to scale as
+  // 2500 + cost_penalty for large dictionaries.
+  static constexpr int kStandardCost = 2500;
+  const int effective_base_cost =
+      cost + (kStandardCost - cost) * std::min(cost_penalty, kStandardCost) /
+                 kStandardCost;
+  return effective_base_cost + cost_penalty;
 }
 
 // static

@@ -43,7 +43,7 @@
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/string_view.h"
-#include "base/strings/assign.h"
+#include "base/port.h"
 #include "base/strings/unicode.h"
 #include "base/vlog.h"
 #include "composer/composer.h"
@@ -209,9 +209,9 @@ converter::Candidate* AddCandidate(const absl::string_view key,
                                    const absl::string_view value,
                                    Segment* segment) {
   converter::Candidate* candidate = segment->add_candidate();
-  strings::Assign(candidate->key, key);
-  strings::Assign(candidate->content_key, key);
-  strings::Assign(candidate->value, value);
+  candidate->key = key;
+  candidate->content_key = key;
+  candidate->value = value;
   return candidate;
 }
 
@@ -219,9 +219,9 @@ converter::Candidate* AddMetaCandidate(const absl::string_view key,
                                        const absl::string_view value,
                                        Segment* segment) {
   converter::Candidate* candidate = segment->add_meta_candidate();
-  strings::Assign(candidate->key, key);
-  strings::Assign(candidate->content_key, key);
-  strings::Assign(candidate->value, value);
+  candidate->key = key;
+  candidate->content_key = key;
+  candidate->value = value;
   return candidate;
 }
 
@@ -529,23 +529,23 @@ class SessionTest : public testing::TestWithTempUserProfile {
   // Though the method name asserts "ToPrecomposition",
   // this method doesn't change session's state.
   void InitSessionToPrecomposition(Session* session) {
-#ifdef _WIN32
-    // Session is created with direct mode on Windows
-    // Direct status
-    commands::Command command;
-    session->IMEOn(&command);
-#endif  // _WIN32
+    if constexpr (port::IsWindows()) {
+      // Session is created with direct mode on Windows
+      // Direct status
+      commands::Command command;
+      session->IMEOn(&command);
+    }
     InitSessionWithRequest(session, commands::Request::default_instance());
   }
 
   void InitSessionToPrecomposition(Session* session,
                                    const commands::Request& request) {
-#ifdef _WIN32
-    // Session is created with direct mode on Windows
-    // Direct status
-    commands::Command command;
-    session->IMEOn(&command);
-#endif  // _WIN32
+    if constexpr (port::IsWindows()) {
+      // Session is created with direct mode on Windows
+      // Direct status
+      commands::Command command;
+      session->IMEOn(&command);
+    }
     InitSessionWithRequest(session, request);
   }
 
@@ -2129,11 +2129,11 @@ TEST_F(SessionTest, UpdatePreferences) {
   const size_t cascading_cand_size =
       command.output().candidate_window().candidate_size();
 
-#if defined(__linux__) || defined(__wasm__)
-  EXPECT_EQ(cascading_cand_size, no_cascading_cand_size);
-#else   // __linux__ || __wasm__
-  EXPECT_GT(no_cascading_cand_size, cascading_cand_size);
-#endif  // __linux__ || __wasm__
+  if constexpr (port::IsLinuxBase() || port::IsWasm()) {
+    EXPECT_EQ(cascading_cand_size, no_cascading_cand_size);
+  } else {
+    EXPECT_GT(no_cascading_cand_size, cascading_cand_size);
+  }
 
   command.Clear();
   session.ConvertCancel(&command);
@@ -2310,23 +2310,23 @@ TEST_F(SessionTest, OutputAllCandidateWords) {
 
     EXPECT_EQ(output.all_candidate_words().focused_index(), 0);
     EXPECT_EQ(output.all_candidate_words().category(), commands::CONVERSION);
-#if defined(__linux__) || defined(__wasm__)
-    // Cascading window is not supported on Linux, so the size of
-    // candidate words is different from other platform.
-    // TODO(komatsu): Modify the client for Linux to explicitly change
-    // the preference rather than relying on the exceptional default value.
-    // [ "あいうえお", "アイウエオ",
-    //   "aiueo" (t13n), "AIUEO" (t13n), "Aieuo" (t13n),
-    //   "ａｉｕｅｏ"  (t13n), "ＡＩＵＥＯ" (t13n), "Ａｉｅｕｏ" (t13n),
-    //   "ｱｲｳｴｵ" (t13n) ]
-    EXPECT_EQ(output.all_candidate_words().candidates_size(), 9);
-#else   // __linux__ || __wasm__
-    // [ "あいうえお", "アイウエオ", "アイウエオ" (t13n), "あいうえお" (t13n),
-    //   "aiueo" (t13n), "AIUEO" (t13n), "Aieuo" (t13n),
-    //   "ａｉｕｅｏ"  (t13n), "ＡＩＵＥＯ" (t13n), "Ａｉｅｕｏ" (t13n),
-    //   "ｱｲｳｴｵ" (t13n) ]
-    EXPECT_EQ(output.all_candidate_words().candidates_size(), 11);
-#endif  // __linux__ || __wasm__
+    if constexpr (port::IsLinuxBase() || port::IsWasm()) {
+      // Cascading window is not supported on Linux, so the size of
+      // candidate words is different from other platform.
+      // TODO(komatsu): Modify the client for Linux to explicitly change
+      // the preference rather than relying on the exceptional default value.
+      // [ "あいうえお", "アイウエオ",
+      //   "aiueo" (t13n), "AIUEO" (t13n), "Aieuo" (t13n),
+      //   "ａｉｕｅｏ"  (t13n), "ＡＩＵＥＯ" (t13n), "Ａｉｅｕｏ" (t13n),
+      //   "ｱｲｳｴｵ" (t13n) ]
+      EXPECT_EQ(output.all_candidate_words().candidates_size(), 9);
+    } else {
+      // [ "あいうえお", "アイウエオ", "アイウエオ" (t13n), "あいうえお" (t13n),
+      //   "aiueo" (t13n), "AIUEO" (t13n), "Aieuo" (t13n),
+      //   "ａｉｕｅｏ"  (t13n), "ＡＩＵＥＯ" (t13n), "Ａｉｅｕｏ" (t13n),
+      //   "ｱｲｳｴｵ" (t13n) ]
+      EXPECT_EQ(output.all_candidate_words().candidates_size(), 11);
+    }
   }
 
   command.Clear();
@@ -2338,23 +2338,23 @@ TEST_F(SessionTest, OutputAllCandidateWords) {
 
     EXPECT_EQ(output.all_candidate_words().focused_index(), 1);
     EXPECT_EQ(output.all_candidate_words().category(), commands::CONVERSION);
-#if defined(__linux__) || defined(__wasm__)
-    // Cascading window is not supported on Linux, so the size of
-    // candidate words is different from other platform.
-    // TODO(komatsu): Modify the client for Linux to explicitly change
-    // the preference rather than relying on the exceptional default value.
-    // [ "あいうえお", "アイウエオ", "アイウエオ" (t13n), "あいうえお" (t13n),
-    //   "aiueo" (t13n), "AIUEO" (t13n), "Aieuo" (t13n),
-    //   "ａｉｕｅｏ"  (t13n), "ＡＩＵＥＯ" (t13n), "Ａｉｅｕｏ" (t13n),
-    //   "ｱｲｳｴｵ" (t13n) ]
-    EXPECT_EQ(output.all_candidate_words().candidates_size(), 9);
-#else   // __linux__ || __wasm__
-    // [ "あいうえお", "アイウエオ",
-    //   "aiueo" (t13n), "AIUEO" (t13n), "Aieuo" (t13n),
-    //   "ａｉｕｅｏ"  (t13n), "ＡＩＵＥＯ" (t13n), "Ａｉｅｕｏ" (t13n),
-    //   "ｱｲｳｴｵ" (t13n) ]
-    EXPECT_EQ(output.all_candidate_words().candidates_size(), 11);
-#endif  // __linux__ || __wasm__
+    if constexpr (port::IsLinuxBase() || port::IsWasm()) {
+      // Cascading window is not supported on Linux, so the size of
+      // candidate words is different from other platform.
+      // TODO(komatsu): Modify the client for Linux to explicitly change
+      // the preference rather than relying on the exceptional default value.
+      // [ "あいうえお", "アイウエオ", "アイウエオ" (t13n), "あいうえお" (t13n),
+      //   "aiueo" (t13n), "AIUEO" (t13n), "Aieuo" (t13n),
+      //   "ａｉｕｅｏ"  (t13n), "ＡＩＵＥＯ" (t13n), "Ａｉｅｕｏ" (t13n),
+      //   "ｱｲｳｴｵ" (t13n) ]
+      EXPECT_EQ(output.all_candidate_words().candidates_size(), 9);
+    } else {
+      // [ "あいうえお", "アイウエオ",
+      //   "aiueo" (t13n), "AIUEO" (t13n), "Aieuo" (t13n),
+      //   "ａｉｕｅｏ"  (t13n), "ＡＩＵＥＯ" (t13n), "Ａｉｅｕｏ" (t13n),
+      //   "ｱｲｳｴｵ" (t13n) ]
+      EXPECT_EQ(output.all_candidate_words().candidates_size(), 11);
+    }
   }
 }
 
@@ -6592,7 +6592,10 @@ TEST_F(SessionTest, CommitExistingPreeditWhenIMEIsTurnedOff) {
 TEST_F(SessionTest, SendKeyDirectInputStateTest) {
   // InputModeChange commands from direct mode are supported only for Windows
   // for now.
-#ifdef _WIN32
+  if constexpr (!port::IsWindows()) {
+    GTEST_SKIP() << "InputModeChange commands from direct mode are supported "
+                    "only for Windows.";
+  }
   config::Config config;
   constexpr absl::string_view kCustomKeymapTable =
       "status\tkey\tcommand\n"
@@ -6613,7 +6616,6 @@ TEST_F(SessionTest, SendKeyDirectInputStateTest) {
   EXPECT_TRUE(SendKey("Hiragana", &session, &command));
   EXPECT_TRUE(SendKey("a", &session, &command));
   EXPECT_SINGLE_SEGMENT("あ", command);
-#endif  // _WIN32
 }
 
 TEST_F(SessionTest, HandlingDirectInputTableAttribute) {
@@ -6745,7 +6747,10 @@ TEST_F(SessionTest, CompositionModeConsumed) {
 TEST_F(SessionTest, InputModeConsumedForTestSendKey) {
   // This test is only for Windows, because InputModeHiragana bound
   // with Hiragana key is only supported on Windows yet.
-#ifdef _WIN32
+  if constexpr (!port::IsWindows()) {
+    GTEST_SKIP() << "InputModeHiragana bound with Hiragana key is only "
+                    "supported on Windows yet.";
+  }
   config::Config config;
   config.set_session_keymap(config::Config::MSIME);
 
@@ -6763,7 +6768,6 @@ TEST_F(SessionTest, InputModeConsumedForTestSendKey) {
   commands::Command command;
   EXPECT_TRUE(TestSendKey("Hiragana", &session, &command));
   EXPECT_TRUE(command.output().consumed());
-#endif  // _WIN32
 }
 
 TEST_F(SessionTest, CompositionModeOutputHasComposition) {
@@ -7897,24 +7901,25 @@ TEST_F(SessionTest, CommitCandidateT13N) {
   SendKey("k", &session, &command);
   ASSERT_TRUE(command.output().has_candidate_window());
   int id = 0;
-#if defined(_WIN32) || defined(__APPLE__)
-  // meta candidates are in cascading window
-  EXPECT_FALSE(
-      FindCandidateID(command.output().candidate_window(), "TOK", &id));
-#else   // _WIN32, __APPLE__
-  EXPECT_TRUE(FindCandidateID(command.output().candidate_window(), "TOK", &id));
-  EXPECT_CALL(*converter, CommitSegmentValue(_, _, _))
-      .WillOnce(DoAll(SetArgPointee<0>(segments), Return(true)));
-  EXPECT_CALL(*converter, FinishConversion(_, _))
-      .WillOnce(SetArgPointee<1>(Segments()));
-  SetSendCommandCommand(commands::SessionCommand::SUBMIT_CANDIDATE, &command);
-  command.mutable_input()->mutable_command()->set_id(id);
-  session.SendCommand(&command);
-  EXPECT_TRUE(command.output().consumed());
-  EXPECT_RESULT("TOK", command);
-  EXPECT_FALSE(command.output().has_preedit());
-  EXPECT_EQ(command.output().preedit().cursor(), 0);
-#endif  // _WIN32, __APPLE__
+  if constexpr (port::IsWindows() || port::IsAppleBase()) {
+    // meta candidates are in cascading window
+    EXPECT_FALSE(
+        FindCandidateID(command.output().candidate_window(), "TOK", &id));
+  } else {
+    EXPECT_TRUE(
+        FindCandidateID(command.output().candidate_window(), "TOK", &id));
+    EXPECT_CALL(*converter, CommitSegmentValue(_, _, _))
+        .WillOnce(DoAll(SetArgPointee<0>(segments), Return(true)));
+    EXPECT_CALL(*converter, FinishConversion(_, _))
+        .WillOnce(SetArgPointee<1>(Segments()));
+    SetSendCommandCommand(commands::SessionCommand::SUBMIT_CANDIDATE, &command);
+    command.mutable_input()->mutable_command()->set_id(id);
+    session.SendCommand(&command);
+    EXPECT_TRUE(command.output().consumed());
+    EXPECT_RESULT("TOK", command);
+    EXPECT_FALSE(command.output().has_preedit());
+    EXPECT_EQ(command.output().preedit().cursor(), 0);
+  }
 }
 
 TEST_F(SessionTest, RequestConvertReverse) {
@@ -7940,14 +7945,20 @@ TEST_F(SessionTest, ConvertReverseFails) {
 
   Session session(engine);
   InitSessionToPrecomposition(&session);
-  constexpr absl::string_view kKanjiContainsNewline = "改行\n禁止";
-  commands::Command command;
-  SetupCommandForReverseConversion(kKanjiContainsNewline,
-                                   command.mutable_input());
+  for (const absl::string_view invalid_input : {
+           absl::string_view("改行\n禁止"),
+           // Out-of-range 4-byte sequence (U+110000).
+           absl::string_view("\xF4\x90\x80\x80"),
+           // CESU-8 unpaired surrogate (U+D800).
+           absl::string_view("\xED\xA0\x80"),
+       }) {
+    commands::Command command;
+    SetupCommandForReverseConversion(invalid_input, command.mutable_input());
 
-  EXPECT_TRUE(session.SendCommand(&command));
-  EXPECT_TRUE(command.output().consumed());
-  EXPECT_FALSE(command.output().has_candidate_window());
+    EXPECT_TRUE(session.SendCommand(&command));
+    EXPECT_TRUE(command.output().consumed());
+    EXPECT_FALSE(command.output().has_candidate_window());
+  }
 }
 
 TEST_F(SessionTest, ConvertReverse) {
@@ -10401,8 +10412,8 @@ TEST_F(SessionTest, MultiSegmentSelectionFocusRightAndLeft) {
   command.Clear();
   session.Commit(&command);
   ASSERT_TRUE(command.output().has_result());
-  EXPECT_TRUE(
-      absl::StartsWith(command.output().result().value(), "私の名前は"));
+  EXPECT_THAT(command.output().result().value(),
+              ::testing::StartsWith("私の名前は"));
 }
 
 TEST_F(SessionTest, MultiSegmentSelectionCommitDirect) {
@@ -10443,8 +10454,8 @@ TEST_F(SessionTest, MultiSegmentSelectionCommitDirect) {
   command.Clear();
   session.Commit(&command);
   ASSERT_TRUE(command.output().has_result());
-  EXPECT_TRUE(
-      absl::StartsWith(command.output().result().value(), "私の名前は"));
+  EXPECT_THAT(command.output().result().value(),
+              ::testing::StartsWith("私の名前は"));
 }
 
 TEST_F(SessionTest, MultiSegmentSelectionCancel) {
@@ -10492,6 +10503,98 @@ TEST_F(SessionTest, MultiSegmentSelectionCancel) {
   EXPECT_EQ(command.output().preedit().segment_size(), 1);
   EXPECT_EQ(command.output().preedit().segment(0).value(),
             "わたしのなまえはなかのです");
+}
+
+TEST_F(SessionTest, MultiSegmentSubmitCandidate) {
+  MockEngine engine;
+  auto converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  InitSessionToPrecomposition(&session);
+
+  commands::Command command;
+  InsertCharacterChars("kokodehakimonowonugu", &session, &command);
+
+  Segments segments;
+  {
+    Segment* seg0 = segments.add_segment();
+    seg0->set_key("ここでは");
+    converter::Candidate* cand0_0 = seg0->add_candidate();
+    cand0_0->value = "ここでは";
+    cand0_0->key = "ここでは";
+    cand0_0->content_key = "ここでは";
+    cand0_0->converted_segment_count = 1;
+    converter::Candidate* cand0_1 = seg0->add_candidate();
+    cand0_1->value = "ここで履物を";
+    cand0_1->key = "ここではきものを";
+    cand0_1->content_key = "ここではきものを";
+    cand0_1->converted_segment_count = 2;
+
+    Segment* seg1 = segments.add_segment();
+    seg1->set_key("きものを");
+    converter::Candidate* cand1_0 = seg1->add_candidate();
+    cand1_0->value = "着物を";
+    cand1_0->key = "きものを";
+    cand1_0->content_key = "きものを";
+    cand1_0->converted_segment_count = 1;
+
+    Segment* seg2 = segments.add_segment();
+    seg2->set_key("ぬぐ");
+    converter::Candidate* cand2_0 = seg2->add_candidate();
+    cand2_0->value = "脱ぐ";
+    cand2_0->key = "ぬぐ";
+    cand2_0->content_key = "ぬぐ";
+    cand2_0->converted_segment_count = 1;
+  }
+
+  EXPECT_CALL(*converter, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+  EXPECT_CALL(*converter, FocusSegmentValue(_, _, _))
+      .WillRepeatedly(Return(true));
+  EXPECT_CALL(*converter, CommitSegments(_, _))
+      .WillOnce([](Segments* segs, const auto& candidate_ids) {
+        EXPECT_EQ(candidate_ids.size(), 1);
+        EXPECT_EQ(candidate_ids[0], 1);
+        Segment* seg0 = segs->mutable_conversion_segment(0);
+        seg0->move_candidate(1, 0);
+        seg0->set_segment_type(Segment::SUBMITTED);
+        seg0->set_key("ここではきものを");
+        seg0->mutable_candidate(0)->converted_segment_count = 1;
+        segs->erase_segments(segs->history_segments_size(), 1);
+        return true;
+      });
+  EXPECT_CALL(*converter, CommitSegmentValue(_, _, _))
+      .WillRepeatedly([](Segments* segs, size_t seg_idx, int cand_idx) {
+        if (seg_idx < segs->conversion_segments_size()) {
+          segs->mutable_conversion_segment(seg_idx)->move_candidate(cand_idx,
+                                                                    0);
+        }
+        return true;
+      });
+  EXPECT_CALL(*converter, FinishConversion(_, _)).Times(::testing::AtLeast(1));
+
+  command.Clear();
+  session.Convert(&command);
+  ASSERT_TRUE(command.output().has_preedit());
+
+  // Submit multi-segment candidate "ここで履物を" (id 1) via mobile tap.
+  command.Clear();
+  SetSendCommandCommand(commands::SessionCommand::SUBMIT_CANDIDATE, &command);
+  command.mutable_input()->mutable_command()->set_id(1);
+  session.SendCommand(&command);
+
+  // "ここで履物を" is committed, and only "脱ぐ" remains in preedit (NOT
+  // "着物を脱ぐ").
+  ASSERT_TRUE(command.output().has_result());
+  EXPECT_EQ(command.output().result().value(), "ここで履物を");
+  ASSERT_TRUE(command.output().has_preedit());
+  EXPECT_EQ(command.output().preedit().segment_size(), 1);
+  EXPECT_EQ(command.output().preedit().segment(0).value(), "脱ぐ");
+
+  // Commit the remaining segment.
+  command.Clear();
+  session.Commit(&command);
+  ASSERT_TRUE(command.output().has_result());
+  EXPECT_EQ(command.output().result().value(), "脱ぐ");
 }
 
 }  // namespace session

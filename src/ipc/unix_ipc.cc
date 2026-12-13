@@ -27,10 +27,6 @@
 // (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-// __linux__ and __OpenBSD__ only. Note that __ANDROID__/__wasm__ don't reach
-// here.
-#if defined(__linux__) || defined(__OpenBSD__)
-
 #include <fcntl.h>
 #include <sys/select.h>
 #include <sys/socket.h>
@@ -507,5 +503,3 @@ void IPCServer::Terminate() {
 }
 
 }  // namespace mozc
-
-#endif  // __linux__ || __OpenBSD__

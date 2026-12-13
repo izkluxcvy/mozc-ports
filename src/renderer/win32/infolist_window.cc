@@ -77,15 +77,15 @@ void FillSolidRect(HDC dc, const RECT* rect, COLORREF color) {
 // InfolistWindow
 // ------------------------------------------------------------------------
 
-InfolistWindow::InfolistWindow()
+InfolistWindow::InfolistWindow(TextRenderer* text_renderer)
     : send_command_interface_(nullptr),
       candidate_window_(new commands::CandidateWindow),
       dpi_(::GetDpiForSystem()),
-      text_renderer_(TextRenderer::Create(dpi_)),
+      text_renderer_(text_renderer),
       style_(new RendererStyle),
       metrics_changed_(false),
       visible_(false) {
-  GetScaledRendererStyle(style_.get(), dpi_);
+  *style_ = GetScaledRendererStyle(dpi_);
 }
 
 InfolistWindow::~InfolistWindow() {}
@@ -95,8 +95,7 @@ void InfolistWindow::UpdateDpi(uint32_t dpi) {
     return;
   }
   dpi_ = dpi;
-  GetScaledRendererStyle(style_.get(), dpi_);
-  text_renderer_->OnDpiChanged(dpi_);
+  *style_ = GetScaledRendererStyle(dpi_);
 }
 
 void InfolistWindow::OnDestroy() {

@@ -42,10 +42,10 @@
 #include "absl/synchronization/notification.h"
 #include "absl/time/clock.h"
 #include "absl/time/time.h"
-#include "base/clock.h"
 #include "base/clock_mock.h"
 #include "base/file/temp_dir.h"
 #include "base/file_util.h"
+#include "base/port.h"
 #include "base/system_util.h"
 #include "base/thread.h"
 #include "protocol/config.pb.h"
@@ -111,33 +111,37 @@ TEST_F(ConfigHandlerTest, SetConfig) {
   EXPECT_EQ(absl::StrCat(output), absl::StrCat(input));
   EXPECT_EQ(absl::StrCat(output2), absl::StrCat(input));
 
-#if defined(__ANDROID__) && defined(CHANNEL_DEV)
+  constexpr bool kExpectedUploadUsageStats =
+      port::IsChannelDev() && port::IsAndroid();
+
   input.Clear();
   EXPECT_FALSE(input.general_config().has_upload_usage_stats());
-  EXPECT_TRUE(ConfigHandler::SetConfig(input));
+  ConfigHandler::SetConfig(input);
   output = ConfigHandler::GetCopiedConfig();
-  EXPECT_TRUE(output.general_config().has_upload_usage_stats());
-  EXPECT_TRUE(output.general_config().upload_usage_stats());
+  EXPECT_EQ(output.general_config().has_upload_usage_stats(),
+            kExpectedUploadUsageStats);
+  EXPECT_EQ(output.general_config().upload_usage_stats(),
+            kExpectedUploadUsageStats);
 
   input.Clear();
   input.mutable_general_config()->set_upload_usage_stats(false);
   EXPECT_TRUE(input.general_config().has_upload_usage_stats());
   EXPECT_FALSE(input.general_config().upload_usage_stats());
-  EXPECT_TRUE(ConfigHandler::SetConfig(input));
+  ConfigHandler::SetConfig(input);
   output = ConfigHandler::GetCopiedConfig();
   EXPECT_TRUE(output.general_config().has_upload_usage_stats());
-  EXPECT_TRUE(output.general_config().upload_usage_stats());
-#endif  // __ANDROID__ && CHANNEL_DEV
+  EXPECT_EQ(output.general_config().upload_usage_stats(),
+            kExpectedUploadUsageStats);
 }
 
 TEST_F(ConfigHandlerTest, SetMetadata) {
   auto make_Config_with_clock = [](int seconds, bool incognito) {
     Config input = ConfigHandler::DefaultConfig();
     input.set_incognito_mode(incognito);
-    ClockMock clock(absl::FromUnixSeconds(seconds));
-    Clock::SetClockForUnitTest(&clock);
-    ConfigHandler::SetConfig(input);
-    Clock::SetClockForUnitTest(nullptr);
+    {
+      ScopedClockMock clock(absl::FromUnixSeconds(seconds));
+      ConfigHandler::SetConfig(input);
+    }
     return ConfigHandler::GetCopiedConfig();
   };
 
@@ -179,15 +183,12 @@ TEST_F(ConfigHandlerTest, SetConfig_IdentityCheck) {
   input.set_verbose_level(2);
 #endif  // NDEBUG
 
-  ClockMock clock1(absl::FromUnixSeconds(1000));
-
-  Clock::SetClockForUnitTest(&clock1);
+  ScopedClockMock clock(absl::FromUnixSeconds(1000));
   ConfigHandler::SetConfig(input);
   std::shared_ptr<const config::Config> output1 =
       ConfigHandler::GetSharedConfig();
 
-  ClockMock clock2(absl::FromUnixSeconds(1001));
-  Clock::SetClockForUnitTest(&clock2);
+  clock->SetTime(absl::FromUnixSeconds(1001));
   ConfigHandler::SetConfig(input);
   std::shared_ptr<const config::Config> output2 =
       ConfigHandler::GetSharedConfig();
@@ -196,7 +197,6 @@ TEST_F(ConfigHandlerTest, SetConfig_IdentityCheck) {
   // GetSharedConfig() must return the identical (including metadata!) config.
   // This also means no actual storage write access happened.
   EXPECT_EQ(absl::StrCat(*output1), absl::StrCat(*output2));
-  Clock::SetClockForUnitTest(nullptr);
 }
 
 TEST_F(ConfigHandlerTest, ConfigFileNameConfig) {
@@ -221,10 +221,12 @@ TEST_F(ConfigHandlerTest, SetConfigFileName) {
             default_incognito_mode);
 }
 
-#if !defined(__ANDROID__)
-// Temporarily disable this test because FileUtil::CopyFile fails on
-// Android for some reason.
 TEST_F(ConfigHandlerTest, LoadTestConfig) {
+  if constexpr (port::IsAndroid()) {
+    // Temporarily disable this test because FileUtil::CopyFile fails on
+    // Android for some reason.
+    GTEST_SKIP();
+  }
   // TODO(yukawa): Generate test data automatically so that we can keep
   //     the compatibility among variety of config files.
   // TODO(yukawa): Enumerate test data in the directory automatically.
@@ -247,20 +249,19 @@ TEST_F(ConfigHandlerTest, LoadTestConfig) {
     ConfigHandler::Reload();
   }
 }
-#endif  // !__ANDROID__
 
 TEST_F(ConfigHandlerTest, GetDefaultConfig) {
   Config output;
 
   output.Clear();
   ConfigHandler::GetDefaultConfig(&output);
-#ifdef __APPLE__
-  EXPECT_EQ(output.session_keymap(), Config::KOTOERI);
-#elif defined(OS_CHROMEOS)  // __APPLE__
-  EXPECT_EQ(output.session_keymap(), Config::CHROMEOS);
-#else   // __APPLE__ || OS_CHROMEOS
-  EXPECT_EQ(output.session_keymap(), Config::MSIME);
-#endif  // __APPLE__ || OS_CHROMEOS
+  if constexpr (port::IsMacos()) {
+    EXPECT_EQ(output.session_keymap(), Config::KOTOERI);
+  } else if constexpr (port::IsChromeos()) {
+    EXPECT_EQ(output.session_keymap(), Config::CHROMEOS);
+  } else {
+    EXPECT_EQ(output.session_keymap(), Config::MSIME);
+  }
   EXPECT_EQ(output.character_form_rules_size(), 13);
 
   struct TestCase {
@@ -296,10 +297,17 @@ TEST_F(ConfigHandlerTest, GetDefaultConfig) {
               kTestCases[i].conversion_character_form);
   }
 
-#if defined(__ANDROID__) && defined(CHANNEL_DEV)
-  EXPECT_TRUE(output.general_config().has_upload_usage_stats());
-  EXPECT_TRUE(output.general_config().upload_usage_stats());
-#endif  // __ANDROID__ && CHANNEL_DEV
+  constexpr bool kExpectedUploadUsageStats =
+      port::IsChannelDev() && port::IsAndroid();
+  EXPECT_EQ(output.general_config().has_upload_usage_stats(),
+            kExpectedUploadUsageStats);
+  EXPECT_EQ(output.general_config().upload_usage_stats(),
+            kExpectedUploadUsageStats);
+
+  constexpr bool kExpectedEmojiConversion =
+      port::IsApplicationBuild() && !port::IsAndroid();
+  EXPECT_EQ(output.has_use_emoji_conversion(), kExpectedEmojiConversion);
+  EXPECT_EQ(output.use_emoji_conversion(), kExpectedEmojiConversion);
 }
 
 TEST_F(ConfigHandlerTest, DefaultConfig) {

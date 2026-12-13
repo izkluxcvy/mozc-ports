@@ -32,6 +32,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <deque>
 #include <functional>
 #include <iterator>
@@ -47,7 +48,6 @@
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/random/random.h"
-#include "absl/strings/match.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_join.h"
@@ -66,6 +66,7 @@
 #include "composer/composer.h"
 #include "composer/query.h"
 #include "composer/table.h"
+#include "config/character_form_manager.h"
 #include "config/config_handler.h"
 #include "converter/attribute.h"
 #include "converter/inner_segment.h"
@@ -117,7 +118,7 @@ class MockRealtimeDecoder : public RealtimeDecoder {
   MOCK_METHOD(std::optional<Result>, DecodeSuffix,
               (const ConversionRequest& request, uint16_t prefix_rid,
                absl::string_view suffix),
-              (const.override));
+              (const, override));
 };
 
 }  // namespace
@@ -328,7 +329,13 @@ class UserHistoryPredictorTest : public testing::TestWithTempUserProfile {
     data_and_predictor_ = CreateDataAndPredictor();
   }
 
-  void TearDown() override { request_.Clear(); }
+  void TearDown() override {
+    request_.Clear();
+    auto* char_form_manager =
+        config::CharacterFormManager::GetCharacterFormManager();
+    char_form_manager->SetDefaultRule();
+    char_form_manager->ClearHistory();
+  }
 
   ConversionRequest CreateConversionRequestWithOptions(
       const composer::Composer& composer, ConversionRequest::Options options,
@@ -1210,62 +1217,6 @@ TEST_F(UserHistoryPredictorTest, DescriptionTest) {
     const ConversionRequest convreq2 =
         SetUpInputForPrediction("わたしの", &composer_, &segments_proxy);
     results = predictor->Predict(convreq2);
-    EXPECT_TRUE(results.empty());
-  }
-}
-
-TEST_F(UserHistoryPredictorTest, UserHistoryPredictorUnusedHistoryTest) {
-  std::vector<Result> results;
-
-  constexpr absl::string_view kKey = "わたしのなまえはなかのです";
-  constexpr absl::string_view kValue = "私の名前は中野です";
-
-  {
-    UserHistoryPredictor* predictor = GetUserHistoryPredictor();
-    predictor->Wait();
-
-    SegmentsProxy segments_proxy;
-    const ConversionRequest convreq =
-        SetUpInputForSuggestion(kKey, &composer_, &segments_proxy);
-    segments_proxy.AddCandidate(0, kValue);
-
-    predictor->Finish(convreq, segments_proxy.MakeLearningResults(), kRevertId);
-
-    predictor->Sync();
-    predictor->Wait();
-  }
-
-  {
-    UserHistoryPredictor* predictor = GetUserHistoryPredictor();
-    UserHistoryPredictorTestPeer predictor_peer(*predictor);
-    predictor->Wait();
-    SegmentsProxy segments_proxy;
-
-    const ConversionRequest convreq =
-        SetUpInputForSuggestion("わたしの", &composer_, &segments_proxy);
-    results = predictor->Predict(convreq);
-    EXPECT_FALSE(results.empty());
-    EXPECT_EQ(results[0].value, "私の名前は中野です");
-
-    // Generates unused entry.
-    auto entry = predictor_peer.storage_().MutableLookup(kKey, kValue);
-    ASSERT_TRUE(entry);
-    // Implementing Revert at zero frequency is a valid and
-    // consistent way to implement redo.
-    entry->set_suggestion_freq(0);  // set unused.
-  }
-
-  {
-    UserHistoryPredictor* predictor = GetUserHistoryPredictor();
-    predictor->ClearUnusedHistory();
-    predictor->Wait();
-
-    SegmentsProxy segments_proxy;
-    const ConversionRequest convreq =
-        SetUpInputForSuggestion("わたしの", &composer_, &segments_proxy);
-
-    // No suggestion after clear unused history.
-    results = predictor->Predict(convreq);
     EXPECT_TRUE(results.empty());
   }
 }
@@ -2617,15 +2568,7 @@ std::string RemoveLastCodepointCharacter(absl::string_view input) {
   if (codepoint_count == 0) {
     return "";
   }
-
-  size_t codepoint_processed = 0;
-  std::string output;
-  for (ConstChar32Iterator iter(input);
-       !iter.Done() && (codepoint_processed < codepoint_count - 1);
-       iter.Next(), ++codepoint_processed) {
-    Util::CodepointToUtf8Append(iter.Get(), &output);
-  }
-  return output;
+  return std::string(strings::Utf8Substring(input, 0, codepoint_count - 1));
 }
 
 struct PrivacySensitiveTestData {
@@ -3118,7 +3061,7 @@ TEST_F(UserHistoryPredictorTest, ExpandedLookupExact) {
   for (absl::string_view entry_key : kTestData) {
     entry.set_key(entry_key);
     for (absl::string_view query_key : kTestData) {
-      const bool expecetd = absl::StartsWith(entry_key, query_key);
+      const bool expecetd = entry_key.starts_with(query_key);
       EXPECT_EQ(
           predictor_peer.LookupEntry(convreq, query_key, query_key, nullptr,
                                      entry, nullptr, !kExactMatchOnly, results),
@@ -5620,8 +5563,8 @@ TEST_F(UserHistoryPredictorTest, PartialRevert) {
     auto add_segment = [&](absl::string_view key, absl::string_view value,
                            absl::string_view content_key,
                            absl::string_view content_value) {
-      ASSERT_TRUE(absl::StartsWith(key, content_key));
-      ASSERT_TRUE(absl::StartsWith(value, content_value));
+      ASSERT_TRUE(key.starts_with(content_key));
+      ASSERT_TRUE(value.starts_with(content_value));
       absl::StrAppend(&result.key, key);
       absl::StrAppend(&result.value, value);
       result.inner_segment_boundary.emplace_back(
@@ -5680,7 +5623,7 @@ TEST_F(UserHistoryPredictorTest, PartialRevert) {
 
     results = suggest_with_context("さとう", "佐藤さんは京都大学を");
     EXPECT_FALSE(results.empty());
-    EXPECT_TRUE(absl::StartsWith(results[0].value, "佐藤さん"));
+    EXPECT_THAT(results[0].value, ::testing::StartsWith("佐藤さん"));
 
     EXPECT_TRUE(has_entry("さとうさんは", "佐藤さんは"));
     EXPECT_TRUE(has_entry("さとうさん", "佐藤さん"));
@@ -5818,7 +5761,7 @@ TEST_F(UserHistoryPredictorTest, PartialRevert) {
 
     results = suggest_with_context("さとう", "佐藤さんは京都大学を \n\r　");
     EXPECT_FALSE(results.empty());
-    EXPECT_TRUE(absl::StartsWith(results[0].value, "佐藤さん"));
+    EXPECT_THAT(results[0].value, ::testing::StartsWith("佐藤さん"));
 
     EXPECT_TRUE(has_entry("さとうさんは", "佐藤さんは"));
     EXPECT_TRUE(has_entry("さとうさん", "佐藤さん"));
@@ -6624,6 +6567,243 @@ TEST_F(UserHistoryPredictorTest, EmptyInnerSegmentBoundaryAttributeTest) {
     }
     EXPECT_TRUE(found);
   }
+}
+
+TEST_F(UserHistoryPredictorTest, CharacterFormNormalization) {
+  UserHistoryPredictor* predictor = GetUserHistoryPredictorWithClearedHistory();
+  auto* char_form_manager =
+      config::CharacterFormManager::GetCharacterFormManager();
+  char_form_manager->ClearHistory();
+
+  // 1. Commit full-width number candidate "０１２３" for key "すうじ".
+  {
+    SegmentsProxy segments_proxy;
+    const ConversionRequest convreq =
+        SetUpInputForConversion("すうじ", &composer_, &segments_proxy);
+    segments_proxy.AddCandidate(0, "０１２３");
+    segments_proxy.PushBackInnerSegmentBoundary(
+        0, 0, strlen("すう"), strlen("０１"), strlen("すう"), strlen("０１"));
+    segments_proxy.PushBackInnerSegmentBoundary(
+        0, 0, strlen("じ"), strlen("２３"), strlen("じ"), strlen("２３"));
+    predictor->Finish(convreq, segments_proxy.MakeLearningResults(), kRevertId);
+  }
+
+  // 2. When CharacterFormManager preferences are set to HALF_WIDTH,
+  // UserHistoryPredictor must dynamically normalize the suggestion/conversion
+  // to "0123" and update inner_segment_boundary when populated.
+  {
+    char_form_manager->SetCharacterForm("0", config::Config::HALF_WIDTH);
+    SegmentsProxy segments_proxy;
+    const ConversionRequest convreq =
+        SetUpInputForPrediction("すう", &composer_, &segments_proxy);
+    const std::vector<Result> results = predictor->Predict(convreq);
+    ASSERT_FALSE(results.empty());
+    EXPECT_EQ(results[0].value, "0123");
+
+    const ConversionRequest conv_req =
+        SetUpInputForConversion("すうじ", &composer_, &segments_proxy);
+    const std::vector<Result> convert_results = predictor->Convert(conv_req);
+    ASSERT_FALSE(convert_results.empty());
+    EXPECT_EQ(convert_results[0].value, "0123");
+    EXPECT_EQ(convert_results[0].inner_segment_boundary,
+              converter::BuildInnerSegmentBoundary(
+                  {{strlen("すう"), strlen("01"), strlen("すう"), strlen("01")},
+                   {strlen("じ"), strlen("23"), strlen("じ"), strlen("23")}},
+                  "すうじ", "0123"));
+  }
+
+  // 3. When CharacterFormManager preferences are set to FULL_WIDTH,
+  // UserHistoryPredictor must dynamically normalize the suggestion/conversion
+  // to "０１２３" and update inner_segment_boundary when populated.
+  {
+    char_form_manager->SetCharacterForm("0", config::Config::FULL_WIDTH);
+    SegmentsProxy segments_proxy;
+    const ConversionRequest convreq =
+        SetUpInputForPrediction("すう", &composer_, &segments_proxy);
+    const std::vector<Result> results = predictor->Predict(convreq);
+    ASSERT_FALSE(results.empty());
+    EXPECT_EQ(results[0].value, "０１２３");
+
+    const ConversionRequest conv_req =
+        SetUpInputForConversion("すうじ", &composer_, &segments_proxy);
+    const std::vector<Result> convert_results = predictor->Convert(conv_req);
+    ASSERT_FALSE(convert_results.empty());
+    EXPECT_EQ(convert_results[0].value, "０１２３");
+    EXPECT_EQ(
+        convert_results[0].inner_segment_boundary,
+        converter::BuildInnerSegmentBoundary(
+            {{strlen("すう"), strlen("０１"), strlen("すう"), strlen("０１")},
+             {strlen("じ"), strlen("２３"), strlen("じ"), strlen("２３")}},
+            "すうじ", "０１２３"));
+  }
+
+  // 4. UserHistoryPredictor::Finish() does not modify CharacterFormManager
+  // preferences (character form learning is handled solely by
+  // VariantsRewriter::Finish()), preventing unselected n-best candidates in
+  // `results` from overwriting the user's selected character form.
+  {
+    char_form_manager->SetCharacterForm("0", config::Config::FULL_WIDTH);
+    SegmentsProxy segments_proxy;
+    const ConversionRequest convreq =
+        SetUpInputForConversion("べつのきー", &composer_, &segments_proxy);
+    // Simulate a 1-segment commit where index 0 is full-width "９９９" and
+    // index 1 (unselected n-best) is half-width "999".
+    segments_proxy.AddCandidate(0, "９９９");
+    segments_proxy.AddCandidate(0, "999");
+    predictor->Finish(convreq, segments_proxy.MakeLearningResults(), kRevertId);
+
+    EXPECT_EQ(char_form_manager->GetConversionCharacterForm("0"),
+              config::Config::FULL_WIDTH);
+  }
+
+  // 5. User dictionary and NO_VARIANTS_EXPANSION results (including subsequent
+  // predictions from user history) should not overwrite CharacterFormManager
+  // preferences.
+  {
+    char_form_manager->SetCharacterForm("A", config::Config::FULL_WIDTH);
+    char_form_manager->SetCharacterForm("0", config::Config::FULL_WIDTH);
+
+    SegmentsProxy segments_proxy;
+    const ConversionRequest convreq =
+        SetUpInputForConversion("ぐーぐる", &composer_, &segments_proxy);
+    segments_proxy.AddCandidate(0, "Google");
+    segments_proxy.MutableCandidate(0, 0)->attributes =
+        converter::Attribute::REALTIME_CONVERSION |
+        converter::Attribute::USER_DICTIONARY;
+    predictor->Finish(convreq, segments_proxy.MakeLearningResults(), kRevertId);
+    EXPECT_EQ(char_form_manager->GetConversionCharacterForm("A"),
+              config::Config::FULL_WIDTH);
+
+    // Committing "Google" when predicted from user history (which carries
+    // USER_HISTORY_PREDICTION | NO_VARIANTS_EXPANSION without USER_DICTIONARY)
+    // must also preserve the FULL_WIDTH preference.
+    segments_proxy.Clear();
+    const ConversionRequest pred_req =
+        SetUpInputForPrediction("ぐー", &composer_, &segments_proxy);
+    const std::vector<Result> history_results = predictor->Predict(pred_req);
+    ASSERT_FALSE(history_results.empty());
+    EXPECT_EQ(history_results[0].value, "Google");
+    predictor->Finish(pred_req, absl::MakeSpan(history_results).subspan(0, 1),
+                      kRevertId);
+    EXPECT_EQ(char_form_manager->GetConversionCharacterForm("A"),
+              config::Config::FULL_WIDTH);
+
+    segments_proxy.Clear();
+    const ConversionRequest date_req =
+        SetUpInputForConversion("きょう", &composer_, &segments_proxy);
+    segments_proxy.AddCandidate(0, "2026/10/04");
+    segments_proxy.MutableCandidate(0, 0)->attributes =
+        converter::Attribute::NO_VARIANTS_EXPANSION;
+    predictor->Finish(date_req, segments_proxy.MakeLearningResults(),
+                      kRevertId);
+    EXPECT_EQ(char_form_manager->GetConversionCharacterForm("0"),
+              config::Config::FULL_WIDTH);
+  }
+
+  // Restore CharacterFormManager default state.
+  char_form_manager->SetDefaultRule();
+  char_form_manager->ClearHistory();
+}
+
+// Tests that deleting a long history entry exceeding 256 bytes (up to 1024
+// bytes) succeeds because the whole sentence is stored in user history storage.
+TEST_F(UserHistoryPredictorTest, ClearHistoryEntryOnLongSentenceOver256Bytes) {
+  UserHistoryPredictor* predictor = GetUserHistoryPredictorWithClearedHistory();
+
+  // Create a long sentence exceeding 256 bytes.
+  // 10 segments of 35 bytes each = 350 bytes (> 256 bytes, <= 1024 bytes).
+  SegmentsProxy segments_proxy;
+  std::string full_key;
+  std::string full_value;
+  for (int i = 0; i < 10; ++i) {
+    const std::string seg_key =
+        absl::StrFormat("きー%02dあいうえおかきくけ", i);
+    const std::string seg_val =
+        absl::StrFormat("値ー%02dアイウエオカキクケ", i);
+    segments_proxy.AddSegment(seg_key);
+    segments_proxy.AddCandidate(i, seg_val);
+    absl::StrAppend(&full_key, seg_key);
+    absl::StrAppend(&full_value, seg_val);
+  }
+  ASSERT_GT(full_key.size(), 256);
+  ASSERT_GT(full_value.size(), 256);
+  ASSERT_LE(full_key.size(), 1024);
+  ASSERT_LE(full_value.size(), 1024);
+
+  composer_.Reset();
+  composer_.SetPreeditTextForTestOnly(full_key);
+  const ConversionRequest convreq =
+      CreateConversionRequest(composer_, segments_proxy);
+  predictor->Finish(convreq, segments_proxy.MakeLearningResults(), kRevertId);
+
+  // User attempts to delete this candidate via Ctrl+Del.
+  EXPECT_TRUE(predictor->ClearHistoryEntry(full_key, full_value));
+}
+
+// Reproduces the issue where RemoveNgramChain exhibits exponential search /
+// hang / crash when the history graph contains a cycle and the target key is
+// long.
+TEST_F(UserHistoryPredictorTest,
+       RemoveNgramChainExponentialSearchOnLoopWithLongKey) {
+  UserHistoryPredictor* predictor = GetUserHistoryPredictorWithClearedHistory();
+  UserHistoryPredictorTestPeer predictor_peer(*predictor);
+
+  // Set up a fully connected 3-node cycle:
+  // Every node connects to the other two nodes (2 branches per step).
+  UserHistoryPredictor::Entry* a = InsertEntry(predictor, "a", "A");
+  UserHistoryPredictor::Entry* b = InsertEntry(predictor, "b", "B");
+  UserHistoryPredictor::Entry* c = InsertEntry(predictor, "c", "C");
+
+  a->add_next_entry_fps(UserHistoryStorage::Fingerprint(*b));
+  a->add_next_entry_fps(UserHistoryStorage::Fingerprint(*c));
+  b->add_next_entry_fps(UserHistoryStorage::Fingerprint(*a));
+  b->add_next_entry_fps(UserHistoryStorage::Fingerprint(*c));
+  c->add_next_entry_fps(UserHistoryStorage::Fingerprint(*a));
+  c->add_next_entry_fps(UserHistoryStorage::Fingerprint(*b));
+
+  // Target key starts with "a" but diverges immediately.
+  // With 2 choices at every step, DFS without cycle detection and prefix checks
+  // explores 2^24 = 16,777,216 paths for length 25.
+  // This takes thousands of milliseconds instead of terminating in < 1ms,
+  // demonstrating the exponential blowup that causes hangs/crashes on long
+  // histories.
+  const std::string target_key = "a" + std::string(24, 'x');
+  const std::string target_value = "A" + std::string(24, 'x');
+
+  const absl::Time start = absl::Now();
+  EXPECT_FALSE(predictor_peer.RemoveNgramChain(target_key, target_value, *a));
+  const absl::Duration elapsed = absl::Now() - start;
+
+  // Generous threshold to detect exponential blowup while avoiding flakes
+  // under sanitizers/VM load.
+  EXPECT_LT(elapsed, absl::Seconds(1));
+}
+
+// Tests that RemoveNgramChain safely handles cycles where nodes have matching
+// prefixes without infinite recursion or duplicate traversal.
+TEST_F(UserHistoryPredictorTest,
+       RemoveNgramChainHandlesCycleWithMatchingPrefix) {
+  UserHistoryPredictor* predictor = GetUserHistoryPredictorWithClearedHistory();
+  UserHistoryPredictorTestPeer predictor_peer(*predictor);
+
+  // Set up a mutual cycle between two distinct nodes matching "a" sequences:
+  // a ("aa", "AA") <--> b ("a", "A")
+  UserHistoryPredictor::Entry* a = InsertEntry(predictor, "aa", "AA");
+  UserHistoryPredictor::Entry* b = InsertEntry(predictor, "a", "A");
+  a->add_next_entry_fps(UserHistoryStorage::Fingerprint(*b));
+  b->add_next_entry_fps(UserHistoryStorage::Fingerprint(*a));
+
+  // Target key is a sequence of "a"s. Both "aa" and "a" match the prefix at
+  // every step, so prefix pruning alone does not stop the cycle.
+  // State memoization prevents re-exploring visited states and terminates.
+  const std::string target_key = std::string(10, 'a');
+  const std::string target_value = std::string(10, 'A');
+
+  const absl::Time start = absl::Now();
+  EXPECT_FALSE(predictor_peer.RemoveNgramChain(target_key, target_value, *a));
+  const absl::Duration elapsed = absl::Now() - start;
+
+  EXPECT_LT(elapsed, absl::Seconds(1));
 }
 
 }  // namespace mozc::prediction

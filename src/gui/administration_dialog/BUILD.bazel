@@ -77,12 +77,13 @@ mozc_cc_qt_library(
         ":uic_administration_dialog",
     ],
     deps = [
+        "//base:port",
         "//base:system_util",
         "//gui/base:gui_base",
     ] + mozc_select(windows = [
         "//base:run_level",
+        "//gui/base:stats_config_util",
         "//win32/cache_service:cache_service_manager",
-        "//config:stats_config_util",
     ]),
 )
 

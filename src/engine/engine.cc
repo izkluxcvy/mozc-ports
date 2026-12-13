@@ -30,7 +30,7 @@
 #include "engine/engine.h"
 
 #include <memory>
-#include <string>
+#include <optional>
 #include <utility>
 
 #include "absl/log/check.h"
@@ -43,7 +43,6 @@
 #include "converter/immutable_converter.h"
 #include "converter/immutable_converter_interface.h"
 #include "data_manager/data_manager.h"
-#include "dictionary/user_dictionary.h"
 #include "engine/data_loader.h"
 #include "engine/minimal_converter.h"
 #include "engine/modules.h"
@@ -82,8 +81,15 @@ std::unique_ptr<Engine> Engine::CreateEngine() {
 Engine::Engine() : minimal_converter_(CreateMinimalConverter()) {}
 
 absl::Status Engine::ReloadModules(std::unique_ptr<engine::Modules> modules) {
+  absl::Status status = Init(std::move(modules));
+  if (!status.ok()) {
+    return status;
+  }
+  // Reloads the new converter after `Init()` destroys the old converter (which
+  // flushes any pending user history to disk) so the new converter picks up the
+  // latest on-disk state.
   ReloadAndWait();
-  return Init(std::move(modules));
+  return absl::OkStatus();
 }
 
 absl::Status Engine::Init(std::unique_ptr<engine::Modules> modules) {
@@ -102,10 +108,6 @@ absl::Status Engine::Init(std::unique_ptr<engine::Modules> modules) {
     return std::make_unique<Rewriter>(modules);
   };
 
-  async_user_dictionary_importer_ =
-      std::make_unique<user_dictionary::AsyncUserDictionaryImporter>(
-          modules->GetUserDictionary());
-
   auto converter = std::make_shared<converter::Converter>(
       std::move(modules), immutable_converter_factory, predictor_factory,
       rewriter_factory);
@@ -115,6 +117,11 @@ absl::Status Engine::Init(std::unique_ptr<engine::Modules> modules) {
   }
 
   converter_ = std::move(converter);
+  if (pending_supplemental_model_request_.has_value()) {
+    converter_->modules().GetSupplementalModel().LoadAsync(
+        *pending_supplemental_model_request_);
+    pending_supplemental_model_request_.reset();
+  }
 
   return absl::OkStatus();
 }
@@ -136,10 +143,6 @@ bool Engine::ClearUserHistory() {
 
 bool Engine::ClearUserPrediction() {
   return converter_ && converter_->predictor().ClearAllHistory();
-}
-
-bool Engine::ClearUnusedUserPrediction() {
-  return converter_ && converter_->predictor().ClearUnusedHistory();
 }
 
 bool Engine::AddUserHistory(absl::string_view key, absl::string_view value) {
@@ -179,6 +182,8 @@ bool Engine::SendSupplementalModelReloadRequest(
     const EngineReloadRequest& request) {
   if (converter_) {
     converter_->modules().GetSupplementalModel().LoadAsync(request);
+  } else {
+    pending_supplemental_model_request_ = request;
   }
   return true;
 }
@@ -186,12 +191,6 @@ bool Engine::SendSupplementalModelReloadRequest(
 void Engine::ClearOldSupplementalModels() {
   if (converter_) {
     converter_->modules().GetSupplementalModel().ClearOldModels();
-  }
-}
-
-void Engine::ImportUserDictionary(std::string name, std::string tsv) {
-  if (async_user_dictionary_importer_) {
-    async_user_dictionary_importer_->Import(std::move(name), std::move(tsv));
   }
 }
 

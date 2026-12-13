@@ -65,9 +65,9 @@ class ZeroBitIndexIterator {
     return *this;
   }
 
-  friend bool operator!=(const ZeroBitIndexIterator& x,
+  friend bool operator==(const ZeroBitIndexIterator& x,
                          const ZeroBitIndexIterator& y) {
-    return x.ptr_ != y.ptr_;
+    return x.ptr_ == y.ptr_;
   }
 
   int operator*() const {
@@ -171,6 +171,8 @@ void SimpleSuccinctBitVectorIndex::Init(const uint8_t* data, int length,
   data_ = data;
   length_ = length;
   InitIndex(data, length, chunk_size_, &index_);
+  num_1bits_ = index_.back();
+  num_0bits_ = 8 * length_ - num_1bits_;
 
   // TODO(noriyukit): Currently, we simply use uniform increment width for lower
   // bound cache.  Nonuniform increment width may improve performance.
@@ -194,6 +196,8 @@ void SimpleSuccinctBitVectorIndex::Init(const uint8_t* data, int length,
 void SimpleSuccinctBitVectorIndex::Reset() {
   data_ = nullptr;
   length_ = 0;
+  num_0bits_ = 0;
+  num_1bits_ = 0;
   index_.clear();
   lb0_cache_increment_ = 1;
   lb0_cache_.clear();
@@ -254,15 +258,13 @@ int SimpleSuccinctBitVectorIndex::Select0(int n) const {
     ptr += 4;
   }
 
-  int index = (ptr - data_) * 8;
-  for (uint32_t word = ~LoadUnaligned<uint32_t>(ptr); n > 0;
-       word >>= 1, ++index) {
-    n -= (word & 1);
+  // Select the n-th 0-bit in the word: clear the lowest (n - 1) 1-bits of the
+  // inverted word, then the target position is the number of trailing zeros.
+  uint32_t word = ~LoadUnaligned<uint32_t>(ptr);
+  for (; n > 1; --n) {
+    word &= word - 1;
   }
-
-  // Index points to the "next bit" of the target one.
-  // Thus, subtract one to adjust.
-  return index - 1;
+  return (ptr - data_) * 8 + std::countr_zero(word);
 }
 
 int SimpleSuccinctBitVectorIndex::Select1(int n) const {
@@ -294,15 +296,13 @@ int SimpleSuccinctBitVectorIndex::Select1(int n) const {
     ptr += 4;
   }
 
-  int index = (ptr - data_) * 8;
-  for (uint32_t word = LoadUnaligned<uint32_t>(ptr); n > 0;
-       word >>= 1, ++index) {
-    n -= (word & 1);
+  // Select the n-th 1-bit in the word: clear the lowest (n - 1) 1-bits, then
+  // the target position is the number of trailing zeros.
+  uint32_t word = LoadUnaligned<uint32_t>(ptr);
+  for (; n > 1; --n) {
+    word &= word - 1;
   }
-
-  // Index points to the "next bit" of the target one.
-  // Thus, subtract one to adjust.
-  return index - 1;
+  return (ptr - data_) * 8 + std::countr_zero(word);
 }
 
 }  // namespace louds

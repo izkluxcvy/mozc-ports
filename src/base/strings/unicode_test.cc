@@ -60,6 +60,14 @@ TEST(UnicodeTest, CharsLen) {
   EXPECT_EQ(CharsLen(kText), 9);
   EXPECT_EQ(CharsLen(kText.begin(), kText.end()), 9);
   EXPECT_EQ(CharsLen(kText.end(), kText.end()), 0);
+
+  // Mixed character widths with lengths around the eight-byte block size of
+  // the implementation.
+  EXPECT_EQ(CharsLen("abcdefg"), 7);
+  EXPECT_EQ(CharsLen("abcdefgh"), 8);
+  EXPECT_EQ(CharsLen("abcdefghi"), 9);
+  EXPECT_EQ(CharsLen("aあbいc😀"), 6);
+  EXPECT_EQ(CharsLen("😀🎉🚀🍣"), 4);
 }
 
 TEST(UnicodeTest, AtLeastCharsLen) {
@@ -181,6 +189,24 @@ TEST(UnicodeTest, Utf8Substring) {
 
   // Invalid sequence.
   EXPECT_EQ(Utf8Substring("\xF0\x80\x80\xAF", 1, 2), "\x80\x80");
+}
+
+TEST(UnicodeTest, Utf8SubstringFromEnd) {
+  EXPECT_EQ(Utf8SubstringFromEnd("", 0), "");
+  EXPECT_EQ(Utf8SubstringFromEnd("", 1), "");
+  EXPECT_EQ(Utf8SubstringFromEnd("Mozc", 0), "");
+  EXPECT_EQ(Utf8SubstringFromEnd("Mozc", 1), "c");
+  EXPECT_EQ(Utf8SubstringFromEnd("Mozc", 2), "zc");
+  EXPECT_EQ(Utf8SubstringFromEnd("Mozc", 4), "Mozc");
+  EXPECT_EQ(Utf8SubstringFromEnd("Mozc", 10), "Mozc");
+  EXPECT_EQ(Utf8SubstringFromEnd("あいうえお", 0), "");
+  EXPECT_EQ(Utf8SubstringFromEnd("あいうえお", 1), "お");
+  EXPECT_EQ(Utf8SubstringFromEnd("あいうえお", 2), "えお");
+  EXPECT_EQ(Utf8SubstringFromEnd("あいうえお", 5), "あいうえお");
+  EXPECT_EQ(Utf8SubstringFromEnd("あいうえお", 10), "あいうえお");
+  EXPECT_EQ(Utf8SubstringFromEnd("五十音ABC", 4), "音ABC");
+  EXPECT_EQ(Utf8SubstringFromEnd("😀😁😂", 1), "😂");
+  EXPECT_EQ(Utf8SubstringFromEnd("😀😁😂", 2), "😁😂");
 }
 
 struct Utf8AsCharsTestParam {

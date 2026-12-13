@@ -42,6 +42,8 @@ namespace renderer {
 namespace {
 // absl::string_view kStyleTextProto is defined in renderer_style.inc.
 #include "renderer/renderer_style.inc"
+// absl::string_view kStyleDarkTextProto is defined in renderer_style_dark.inc.
+#include "renderer/renderer_style_dark.inc"
 
 void SetRgbaColor(RendererStyle::RGBAColor* color, double r, double g, double b,
                   double a = 1.0) {
@@ -52,19 +54,27 @@ void SetRgbaColor(RendererStyle::RGBAColor* color, double r, double g, double b,
 }
 }  // namespace
 
-void RendererStyleHandler::GetRendererStyle(RendererStyle* style) {
-  CHECK(mozc::protobuf::TextFormat::ParseFromString(kStyleTextProto, style));
+RendererStyle RendererStyleHandler::GetRendererStyle() {
+  return GetRendererStyle(ColorTheme::kLight);
+}
 
-  if (!style->candidate_style().has_background_color()) {
-    SetRgbaColor(style->mutable_candidate_style()->mutable_background_color(),
+RendererStyle RendererStyleHandler::GetRendererStyle(ColorTheme theme) {
+  const absl::string_view style_text_proto =
+      theme == ColorTheme::kDark ? kStyleDarkTextProto : kStyleTextProto;
+  RendererStyle style;
+  CHECK(mozc::protobuf::TextFormat::ParseFromString(style_text_proto, &style));
+
+  if (!style.candidate_style().has_background_color()) {
+    SetRgbaColor(style.mutable_candidate_style()->mutable_background_color(),
                  255, 255, 255);
   }
 
-  protobuf_util::SanitizeMessageStrings(*style, [](absl::string_view src) {
+  protobuf_util::SanitizeMessageStrings(style, [](absl::string_view src) {
     // Limit the length of the string to 100 bytes and remove ill-formed
     // UTF-8 sequences and ASCII control characters.
     return TextNormalizer::SanitizeText(src, 100);
   });
+  return style;
 }
 
 }  // namespace renderer

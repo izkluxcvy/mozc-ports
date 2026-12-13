@@ -61,10 +61,12 @@
 #include "base/clock.h"
 #include "base/container/trie.h"
 #include "base/japanese_util.h"
+#include "base/strings/unicode.h"
 #include "base/util.h"
 #include "base/vlog.h"
 #include "composer/composer.h"
 #include "composer/query.h"
+#include "config/character_form_manager.h"
 #include "converter/attribute.h"
 #include "converter/inner_segment.h"
 #include "dictionary/dictionary_interface.h"
@@ -88,15 +90,13 @@ using ::mozc::converter::Attribute;
 // in LRU.
 constexpr size_t kMaxPrevValueTrial = 500;
 
-// Don't save key/value that are
-// longer than kMaxCandidateSize to avoid memory explosion
-constexpr size_t kMaxStringLength = 256;
+// Don't save key/value that are longer than kMaxStringLength to avoid memory
+// explosion. Matches the converter's max character length (1024 bytes).
+constexpr size_t kMaxStringLength = 1024;
 
 // Maximum size of next_entries
 constexpr size_t kMaxNextEntriesSize = 6;
 
-// Uses '\t' as a key/value delimiter
-constexpr absl::string_view kDelimiter = "\t";
 constexpr absl::string_view kEmojiDescription = "絵文字";
 
 // Spaces added as a prefix of NWP.
@@ -149,13 +149,13 @@ bool IsAndroidPuaEmoji(absl::string_view s) {
 
 bool StartsWithPunctuation(absl::string_view value) {
   return absl::c_any_of(kPunctuations, [&value](absl::string_view x) {
-    return absl::StartsWith(value, x);
+    return value.starts_with(x);
   });
 }
 
 bool EndsWithPunctuation(absl::string_view value) {
   return absl::c_any_of(kPunctuations, [&value](absl::string_view x) {
-    return absl::EndsWith(value, x);
+    return value.ends_with(x);
   });
 }
 
@@ -191,7 +191,7 @@ bool IsPrecedingNumber(const ConversionRequest& request) {
 // provided at an appropriate timing and context.
 absl::string_view GetDescription(const Result& result) {
   if (result.attributes &
-      (Attribute::SPELLING_CORRECTION | Attribute::TYPING_CORRECTION |
+      (Attribute::READING_CORRECTION | Attribute::TYPING_CORRECTION |
        Attribute::AUTO_PARTIAL_SUGGESTION)) {
     return "";
   }
@@ -351,22 +351,6 @@ bool UserHistoryPredictor::ClearAllHistory() {
   return true;
 }
 
-bool UserHistoryPredictor::ClearUnusedHistory() {
-  std::vector<uint64_t> keys;
-
-  storage_.ForEach([&](uint64_t fp, const Entry& entry) {
-    if (entry.suggestion_freq() == 0) {
-      keys.push_back(fp);
-    }
-    return true;
-  });
-
-  storage_.Erase(keys);
-  storage_.AsyncSave();
-
-  return true;
-}
-
 // Erases all the next_entries whose entry_fp field equals |fp|.
 void UserHistoryPredictor::EraseNextEntries(uint64_t fp, Entry& entry) {
   auto& next_fps = *entry.mutable_next_entry_fps();
@@ -397,6 +381,8 @@ bool UserHistoryPredictor::RemoveNgramChain(absl::string_view target_key,
     NOT_FOUND,
   };
 
+  constexpr size_t kMaxNgramChainDepth = 32;
+  absl::flat_hash_set<std::pair<uint64_t, size_t>> seen;
   std::vector<absl::string_view> key_ngrams, value_ngrams;
   key_ngrams.reserve(8);
   value_ngrams.reserve(8);
@@ -404,6 +390,25 @@ bool UserHistoryPredictor::RemoveNgramChain(absl::string_view target_key,
       remove_ngram_chain_internal =
           [&](Entry& entry, size_t key_ngrams_len,
               size_t value_ngrams_len) -> RemoveNgramChainResult {
+    if (key_ngrams.size() >= kMaxNgramChainDepth) {
+      return NOT_FOUND;
+    }
+
+    // Prune branches that do not match the prefix of remaining target
+    // key/value.
+    if (!target_key.substr(key_ngrams_len).starts_with(entry.key()) ||
+        !target_value.substr(value_ngrams_len).starts_with(entry.value())) {
+      return NOT_FOUND;
+    }
+
+    // Memoize visited state (entry fingerprint and key offset) to prevent
+    // redundant searches and cycles without needing to erase on backtracking.
+    const uint64_t current_fp =
+        UserHistoryStorage::Fingerprint(entry.key(), entry.value());
+    if (!seen.insert({current_fp, key_ngrams_len}).second) {
+      return NOT_FOUND;
+    }
+
     // Updates the lengths with the current entry node.
     key_ngrams_len += entry.key().size();
     value_ngrams_len += entry.value().size();
@@ -531,7 +536,7 @@ bool UserHistoryPredictor::ClearHistoryEntry(absl::string_view key,
   auto maybe_normalize_prefix_space =
       [](absl::string_view str, std::string& buffer) -> absl::string_view {
     for (absl::string_view space : {kPrefixFullSpace, kPrefixHalfSpace}) {
-      if (absl::StartsWith(str, space)) {
+      if (str.starts_with(space)) {
         buffer = absl::StrCat(kPrefixZeroSpace, str.substr(space.size()));
         return buffer;
       }
@@ -668,8 +673,7 @@ bool UserHistoryPredictor::MaybeRomanMisspelledKey(absl::string_view key) {
   int num_alpha = 0;
   int num_hiragana = 0;
   int num_unknown = 0;
-  for (ConstChar32Iterator iter(key); !iter.Done(); iter.Next()) {
-    const char32_t codepoint = iter.Get();
+  for (const char32_t codepoint : Utf8AsChars32(key)) {
     const Util::ScriptType type = Util::GetScriptType(codepoint);
     if (type == Util::HIRAGANA || codepoint == 0x30FC) {  // "ー".
       ++num_hiragana;
@@ -790,7 +794,7 @@ bool UserHistoryPredictor::RomanFuzzyLookupEntry(
   Entry* result = entry_queue.NewEntry();
   DCHECK(result);
   *result = entry;
-  SetAttribute(*result, Attribute::SPELLING_CORRECTION);
+  SetAttribute(*result, Attribute::READING_CORRECTION);
   entry_queue.Push(result);
 
   return true;
@@ -950,7 +954,7 @@ bool UserHistoryPredictor::GetKeyValueForPartialMatch(
     uint32_t& result_attribute,
     converter::InnerSegmentBoundary& result_inner_segment_boundary,
     EntryPriorityQueue& entry_queue) const {
-  if (!absl::StartsWith(request_key, entry.key()) ||
+  if (!request_key.starts_with(entry.key()) ||
       entry.key().size() >= request_key.size()) {
     return false;
   }
@@ -1683,8 +1687,7 @@ void UserHistoryPredictor::MaybeRewritePrefixSpace(
   // Serialized entry uses kPrefixZeroSpace to normalize the space.
   for (absl::string_view prefix :
        {kPrefixZeroSpace, kPrefixFullSpace, kPrefixHalfSpace}) {
-    if (absl::StartsWith(result.key, prefix) &&
-        absl::StartsWith(result.value, prefix)) {
+    if (result.key.starts_with(prefix) && result.value.starts_with(prefix)) {
       result_space_prefix = prefix;
       break;
     }
@@ -1831,8 +1834,8 @@ std::vector<Result> UserHistoryPredictor::MakeResults(
       absl::c_copy(result_entry->inner_segment_boundary(),
                    std::back_inserter(result.inner_segment_boundary));
     }
-    if (result_entry->attributes() & Attribute::SPELLING_CORRECTION) {
-      result.attributes |= converter::Attribute::SPELLING_CORRECTION;
+    if (result_entry->attributes() & Attribute::READING_CORRECTION) {
+      result.attributes |= converter::Attribute::READING_CORRECTION;
     }
     if (result_entry->attributes() & Attribute::WEAK_CANDIDATE) {
       result.attributes |= converter::Attribute::WEAK_USER_HISTORY_PREDICTION;
@@ -1885,6 +1888,41 @@ std::vector<Result> UserHistoryPredictor::MakeResults(
     if (!description.empty()) {
       result.description = description;
       result.attributes |= converter::Attribute::NO_EXTRA_DESCRIPTION;
+    }
+
+    // Normalize character form based on CharacterFormManager preferences
+    // (b/554421471).
+    // TODO(taku): This is a transitional workaround to resolve the mobile
+    // toggle-show-more regression caused by the UserSegmentHistoryRewriter
+    // migration.
+    //
+    // Root cause and architectural flaw:
+    // User history prediction candidates unconditionally have
+    // `Attribute::NO_VARIANTS_EXPANSION` attached (set above). While the
+    // original intent was to prevent downstream VariantsRewriter from polluting
+    // candidate lists with unwanted full/half-width variant expansions
+    // (EXPAND), VariantsRewriter treats NO_VARIANTS_EXPANSION as a hard bypass
+    // for BOTH expansion and dynamic normalization (SELECT). As a result, user
+    // history candidates are never normalized by VariantsRewriter according to
+    // current CharacterFormManager preferences.
+    //
+    // A fundamental architectural redesign is required:
+    // 1. Separate candidate expansion (generating alternative variant entries)
+    //    from character form normalization (aligning rank-0 candidates to
+    //    user preferences).
+    // 2. Unify all variant and character form processing (normalization,
+    //    expansion, deduplication, and commit learning) cleanly inside
+    //    VariantsRewriter across all candidate sources, rather than having
+    //    UserHistoryPredictor, NumberRewriter, and VariantsRewriter perform
+    //    fragmented, localized normalization.
+    if (Util::GetScriptType(result.value) == Util::NUMBER) {
+      const auto* manager =
+          config::CharacterFormManager::GetCharacterFormManager();
+      converter::RewriteCandidateValues(
+          [manager](absl::string_view s) {
+            return manager->ConvertConversionString(s);
+          },
+          &result);
     }
 
     MaybeRewritePrefixSpace(request, result);
@@ -2120,7 +2158,7 @@ UserHistoryPredictor::MakeLearningSegments(
   auto get_space_prefix = [&]() -> absl::string_view {
     absl::string_view preceding_text = request.context().preceding_text();
     for (absl::string_view space_char : {kPrefixHalfSpace, kPrefixFullSpace}) {
-      if (absl::EndsWith(preceding_text, space_char)) {
+      if (preceding_text.ends_with(space_char)) {
         return space_char;
       }
     }
@@ -2169,7 +2207,7 @@ UserHistoryPredictor::MakeLearningSegments(
     preceding_text.remove_suffix(space_prefix.size());
 
     ConstEntrySnapshot head_entry = storage_.Head();
-    if (!head_entry || !absl::EndsWith(preceding_text, head_entry->value())) {
+    if (!head_entry || !preceding_text.ends_with(head_entry->value())) {
       return {std::move(segments), !kHasPrefixSpace};
     }
 
@@ -2178,7 +2216,7 @@ UserHistoryPredictor::MakeLearningSegments(
     // TODO(taku): Better to use inner boundary information.
     ConstEntrySnapshot head_next_entry = storage_.HeadNext();
     if (head_next_entry &&
-        absl::StartsWith(head_entry->value(), head_next_entry->value())) {
+        head_entry->value().starts_with(head_next_entry->value())) {
       return {std::move(segments), !kHasPrefixSpace};
     }
 
@@ -2577,7 +2615,7 @@ int32_t UserHistoryPredictor::GuessRevertedValueOffset(
     bool removed = false;
     // Includes full width whitespace.
     for (absl::string_view suffix : {"\r", "\n", "\t", " ", "　"}) {
-      if (absl::EndsWith(left_context, suffix)) {
+      if (left_context.ends_with(suffix)) {
         left_context.remove_suffix(suffix.size());
         removed = true;
         break;
@@ -2592,7 +2630,7 @@ int32_t UserHistoryPredictor::GuessRevertedValueOffset(
 
   // Strip the last character one-by-one, emulating the backspace key.
   while (Util::SplitLastChar32(value, &remain, &last_char)) {
-    if (absl::EndsWith(left_context, value)) {
+    if (left_context.ends_with(value)) {
       return value.size();
     }
     value = remain;

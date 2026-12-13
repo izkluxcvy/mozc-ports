@@ -65,7 +65,6 @@ mozc_cc_library(
         "//base:util",
         "//base:vlog",
         "//base/container:arena",
-        "//base/strings:assign",
         "@com_google_absl//absl/log",
         "@com_google_absl//absl/log:check",
         "@com_google_absl//absl/strings",
@@ -89,9 +88,9 @@ mozc_cc_library(
         ":attribute",
         ":inner_segment",
         ":segments",
-        "//base/strings:assign",
         "//prediction:result",
         "//request:conversion_request",
+        "@com_google_absl//absl/algorithm:container",
         "@com_google_absl//absl/log",
         "@com_google_absl//absl/log:check",
         "@com_google_absl//absl/strings",
@@ -265,10 +264,11 @@ mozc_cc_library(
     ],
     deps = [
         "//base:bits",
-        "//storage/louds:simple_succinct_bit_vector_index",
+        "@com_google_absl//absl/log:check",
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:statusor",
         "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/types:span",
     ],
 )
 
@@ -316,6 +316,24 @@ mozc_cc_test(
         "//testing:gunit_main",
         "//testing:mozctest",
         "@com_google_absl//absl/random",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings:string_view",
+    ],
+)
+
+mozc_cc_test(
+    name = "connector_benchmark_test",
+    size = "small",
+    srcs = ["connector_benchmark_test.cc"],
+    data = ["//data_manager/testing:mozc_dataset_for_testing@connection"],
+    tags = ["manual"],
+    deps = [
+        ":connector",
+        "//base:bits",
+        "//base:mmap",
+        "//testing:gunit_main",
+        "//testing:mozctest",
+        "@com_google_absl//absl/log:check",
         "@com_google_absl//absl/status:statusor",
         "@com_google_absl//absl/strings:string_view",
     ],
@@ -437,7 +455,23 @@ mozc_cc_library(
     deps = [
         ":node",
         "//base/container:bitarray",
-        "@com_google_absl//absl/log:check",
+        "@com_google_absl//absl/memory",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/types:span",
+    ],
+)
+
+mozc_cc_test(
+    name = "segmenter_test",
+    size = "small",
+    srcs = ["segmenter_test.cc"],
+    deps = [
+        ":node",
+        ":segmenter",
+        "//base/container:bitarray",
+        "//testing:gunit_main",
+        "@com_google_absl//absl/status:statusor",
         "@com_google_absl//absl/types:span",
     ],
 )
@@ -451,9 +485,11 @@ mozc_cc_library(
     deps = [
         ":node",
         ":node_allocator",
+        "//base/port:reversed_view",
         "//base/strings:unicode",
         "@com_google_absl//absl/log:check",
         "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/strings:str_format",
         "@com_google_absl//absl/types:span",
     ],
 )
@@ -466,6 +502,7 @@ mozc_cc_test(
         ":lattice",
         ":node",
         "//testing:gunit_main",
+        "@com_google_absl//absl/strings",
     ],
 )
 
@@ -504,6 +541,7 @@ mozc_cc_library(
         ":segmenter",
         ":segments",
         "//base:japanese_util",
+        "//base:port",
         "//base:util",
         "//base:vlog",
         "//base/container:trie",
@@ -514,8 +552,6 @@ mozc_cc_library(
         "//dictionary:pos_matcher",
         "//engine:modules",
         "//prediction:suggestion_filter",
-        "//protocol:commands_cc_proto",
-        "//protocol:config_cc_proto",
         "//request:options",
         "@com_google_absl//absl/algorithm:container",
         "@com_google_absl//absl/base:nullability",
@@ -598,7 +634,6 @@ mozc_cc_library(
         ":segments",
         "//base:util",
         "//base:vlog",
-        "//base/strings:assign",
         "//composer",
         "//dictionary:dictionary_interface",
         "//dictionary:pos_matcher",
@@ -611,6 +646,7 @@ mozc_cc_library(
         "//rewriter:rewriter_interface",
         "//transliteration",
         "@com_google_absl//absl/base:core_headers",
+        "@com_google_absl//absl/functional:function_ref",
         "@com_google_absl//absl/log",
         "@com_google_absl//absl/log:check",
         "@com_google_absl//absl/random",
@@ -705,6 +741,7 @@ mozc_cc_library(
         ":segments",
         "//base:japanese_util",
         "//base:util",
+        "//base/strings:unicode",
         "//dictionary:pos_matcher",
         "//protocol:commands_cc_proto",
         "@com_google_absl//absl/strings:string_view",
@@ -739,8 +776,7 @@ mozc_cc_library(
     deps = [
         ":immutable_converter_interface",
         ":segments",
-        "//base:util",
-        "//base/strings:assign",
+        "//base/strings:unicode",
         "//protocol:commands_cc_proto",
         "//request:conversion_request",
         "@com_google_absl//absl/log",
@@ -928,7 +964,7 @@ mozc_py_binary(
 py_test(
     name = "gen_boundary_data_test",
     srcs = ["gen_boundary_data_test.py"],
-    tags = ["manual"],
+    tags = ["nowin"],
     deps = [
         ":gen_boundary_data_lib",
         "@abseil-py//absl/testing:absltest",
@@ -1012,6 +1048,7 @@ mozc_cc_library(
         "@com_google_absl//absl/status:statusor",
         "@com_google_absl//absl/strings",
         "@com_google_absl//absl/types:span",
+        "@re2",
     ],
 )
 
@@ -1069,6 +1106,19 @@ mozc_cc_library(
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/strings",
         "@com_google_absl//absl/strings:str_format",
+    ],
+)
+
+mozc_cc_test(
+    name = "quality_regression_util_test",
+    size = "small",
+    srcs = ["quality_regression_util_test.cc"],
+    deps = [
+        ":converter_mock",
+        ":quality_regression_util",
+        ":segments",
+        "//testing:gunit_main",
+        "@com_google_absl//absl/status:statusor",
     ],
 )
 

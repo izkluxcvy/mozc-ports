@@ -35,7 +35,6 @@
 #include <vector>
 
 #include "absl/strings/string_view.h"
-#include "dictionary/dictionary_interface.h"
 #include "engine/modules.h"
 #include "prediction/result.h"
 #include "prediction/zero_query_dict.h"
@@ -45,7 +44,7 @@ namespace mozc::prediction {
 
 // Decoder specialized for zero-query predictions based on history context,
 // preceding text, number counter suffixes, emoticon/emoji dictionaries,
-// supplemental model, and suffix dictionary.
+// and supplemental model.
 //
 // Concrete Conversion Examples:
 //  1. Number counter suffixes:
@@ -62,6 +61,8 @@ namespace mozc::prediction {
 //  4. Email domain completion:
 //     - History / Preceding text: "user@" -> Candidates: "gmail.com",
 //     "google.com"
+//  5. Weekday zero-query prediction:
+//     - History / Preceding text: "9/16" -> Candidate: " (水)"
 class ZeroQueryDecoder {
  public:
   explicit ZeroQueryDecoder(const engine::Modules& modules);
@@ -70,6 +71,10 @@ class ZeroQueryDecoder {
   std::vector<Result> Decode(const ConversionRequest& request) const;
 
  private:
+  // Returns true if we add weekday zero query results.
+  bool AggregateWeekdayZeroQuery(const ConversionRequest& request,
+                                 std::vector<Result>* results) const;
+
   // Returns true if we add zero query result.
   bool AggregateNumberZeroQuery(const ConversionRequest& request,
                                 std::vector<Result>* results) const;
@@ -87,10 +92,7 @@ class ZeroQueryDecoder {
   const engine::Modules& modules_;
   ZeroQueryDict zero_query_dict_;
   ZeroQueryDict zero_query_number_dict_;
-  const dictionary::DictionaryInterface& suffix_dictionary_;
   uint16_t counter_suffix_word_id_ = 0;
-  uint16_t zip_code_id_ = 0;
-  uint16_t unknown_id_ = 0;
 };
 
 }  // namespace mozc::prediction
