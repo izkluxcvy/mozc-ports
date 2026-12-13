@@ -33,9 +33,9 @@ target_link_libraries(dictionary_tool
     mozc::protocol::protocol
     mozc::base::system_util
     mozc::base::util
-    mozc::dictionary::user_dictionary_storage
+    mozc::client::user_dictionary::user_dictionary_storage
     mozc::dictionary::user_dictionary
-    mozc::dictionary::user_dictionary_importer
+    mozc::client::user_dictionary::user_dictionary_importer
     mozc::data_manager::pos_list_provider
     mozc::gui::base
     mozc::client::client

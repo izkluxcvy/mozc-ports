@@ -5,4 +5,5 @@ mozc_library(ipc_path_manager.cc DEPENDS mozc::ipc::ipc_pb mozc::base::system_ut
 mozc_library(ipc.cc
              SOURCES
                 unix_ipc.cc
-             DEPENDS mozc::ipc::ipc_pb mozc::base::file_util mozc::base::vlog mozc::ipc::ipc_path_manager)
+             DEPENDS mozc::ipc::ipc_pb mozc::base::file_util mozc::base::vlog mozc::ipc::ipc_path_manager
+    absl::string_view)

@@ -11,7 +11,6 @@ target_link_libraries(mozc_server
     mozc::base::init_mozc
     mozc::base::process_mutex
     mozc::session::session_server
-    config-stats_config_util
 )
 
 install(TARGETS mozc_server DESTINATION "${CMAKE_INSTALL_LIBDIR}/mozc")

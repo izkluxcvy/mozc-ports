@@ -446,7 +446,8 @@ bool KeyMapEditorDialog::Update() {
   absl::StrAppend(keymap_table, invisible_keymap_table_);
 
   if (new_direct_mode_commands != direct_mode_commands_) {
-    if constexpr (port::IsWindows() || port::IsLinuxBase()) {
+    if constexpr (port::IsWindows() || port::IsLinuxBase() ||
+                  port::IsOpenbsd()) {
       QMessageBox::information(
           this, windowTitle(),
           tr("Changes of keymaps for direct input mode will apply only to "

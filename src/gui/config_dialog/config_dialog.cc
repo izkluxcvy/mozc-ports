@@ -118,7 +118,7 @@ ConfigDialog::ConfigDialog()
     miscDefaultIMEWidget->setVisible(false);
     miscAdministrationWidget->setVisible(false);
     setWindowTitle(tr("%1 Preferences").arg(GuiUtil::ProductName()));
-  } else if constexpr (port::IsLinuxBase()) {
+  } else if constexpr (port::IsLinuxBase() || port::IsOpenbsd()) {
     miscDefaultIMEWidget->setVisible(false);
     miscAdministrationWidget->setVisible(false);
     miscStartupWidget->setVisible(false);
@@ -128,7 +128,7 @@ ConfigDialog::ConfigDialog()
   // disable logging options
   miscLoggingWidget->setVisible(false);
 
-  if constexpr (port::IsLinuxBase()) {
+  if constexpr (port::IsLinuxBase() || port::IsOpenbsd()) {
     // The last "misc" tab has no valid configs on Linux
     constexpr int kMiscTabIndex = 6;
     configDialogTabWidget->removeTab(kMiscTabIndex);
@@ -290,7 +290,7 @@ ConfigDialog::ConfigDialog()
     dictionaryPreloadingAndUACLabel->setVisible(false);
   }
 
-  if constexpr (port::IsLinuxBase()) {
+  if constexpr (port::IsLinuxBase() || port::IsOpenbsd()) {
     // On Linux, disable all fields for UsageStats
     usageStatsLabel->setEnabled(false);
     usageStatsLabel->setVisible(false);

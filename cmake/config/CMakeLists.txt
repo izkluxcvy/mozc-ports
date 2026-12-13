@@ -7,7 +7,6 @@ mozc_library(config_handler.cc DEPENDS
     mozc::base::hash
     mozc::base::config_file_stream
     mozc::base::system_util)
-mozc_library(stats_config_util.cc DEPENDS absl::no_destructor absl::base)
 mozc_library(character_form_manager.cc DEPENDS
     mozc::protocol::protocol
     absl::raw_hash_set
@@ -18,7 +17,9 @@ mozc_library(character_form_manager.cc DEPENDS
     mozc::base::vlog
     mozc::base::mmap
     absl::no_destructor
-    mozc::base::config_file_stream
     mozc::config::config_handler
-    mozc::storage::lru_storage
+    mozc::prediction::user_history_predictor_pb
+    absl::algorithm_container
+    absl::core_headers
+    absl::synchronization
 )

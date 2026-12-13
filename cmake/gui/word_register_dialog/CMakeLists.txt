@@ -23,7 +23,7 @@ target_link_libraries(word_register_dialog
     mozc::protocol::protocol
     mozc::gui::base
     mozc::dictionary::user_dictionary_util
-    mozc::dictionary::user_dictionary_storage
+    mozc::client::user_dictionary::user_dictionary_storage
     mozc::dictionary::user_dictionary
     mozc::client::client
     mozc::data_manager::pos_list_provider

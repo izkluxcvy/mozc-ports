@@ -185,8 +185,9 @@ CharacterRenderability::GetSupportedGroups() {
   // IsLinuxBase() is used to cover both Linux desktop and non-application
   // builds, so this is also intentionally tested on Android and ChromeOS
   // environments. However, in Android and ChromeOS environments, supported
-  // emojis are specified via other mechanisms.
-  if constexpr (port::IsLinuxBase()) {
+  // emojis are specified via other mechanisms. OpenBSD has the same font
+  // packaging situation as Linux desktops.
+  if constexpr (port::IsLinuxBase() || port::IsOpenbsd()) {
     return GetSupportedGroupsForLinux();
   }
   return {};

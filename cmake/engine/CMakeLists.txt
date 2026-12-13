@@ -10,14 +10,15 @@ mozc_library(modules.cc DEPENDS
     mozc::dictionary::user_pos
     mozc::dictionary::user_dictionary
     mozc::dictionary::pos_id_map
-    mozc::dictionary::suffix_dictionary
     mozc::dictionary::dictionary_impl
     mozc::dictionary::system::system_dictionary
     mozc::prediction::user_history_storage
     mozc::prediction::zero_query_dict)
 mozc_library(data_loader.cc DEPENDS
     mozc::engine::modules
-    mozc::data_manager::data_manager)
+    mozc::data_manager::data_manager
+    absl::algorithm_container
+    absl::any_invocable)
 mozc_library(engine.cc DEPENDS
     mozc::protocol::protocol
     mozc::prediction::user_history_predictor
@@ -29,7 +30,6 @@ mozc_library(engine.cc DEPENDS
     mozc::converter::immutable_converter
     mozc::prediction::dictionary_predictor
     mozc::rewriter::rewriter
-    mozc::dictionary::user_dictionary
 )
 
 mozc_library(candidate_list.cc DEPENDS

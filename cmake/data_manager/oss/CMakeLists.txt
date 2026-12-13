@@ -5,8 +5,6 @@ set(CFORMS data/rules/cforms.def)
 set(POS_MATCHER_RULE data/rules/pos_matcher_rule.def)
 set(TEXT_CONNECTION_FILE data/dictionary_oss/connection_single_column.txt)
 
-set(POS_LIST_DATA pos_list.data)
-set(POS_LIST_INC pos_list.inc)
 set(TOKEN_ARRAY_DATA user_pos_token_array.data)
 set(STRING_ARRAY_DATA user_pos_string_array.data)
 set(MOZC_DATA_INC mozc_data.inc)
@@ -54,7 +52,6 @@ mozc_python_gen_file(dictionary/gen_filtered_dictionary.py
 mozc_python_gen_file(dictionary/gen_user_pos_data.py
     OUTPUTS ${TOKEN_ARRAY_DATA}
             ${STRING_ARRAY_DATA}
-            ${POS_LIST_DATA}
     INPUTS  ${ID_DEF}
             data/rules/special_pos.def
             data/rules/user_pos.def
@@ -65,21 +62,7 @@ mozc_python_gen_file(dictionary/gen_user_pos_data.py
          --cforms_file=${CFORMS}
          --output_token_array=${CMAKE_CURRENT_BINARY_DIR}/${TOKEN_ARRAY_DATA}
          --output_string_array=${CMAKE_CURRENT_BINARY_DIR}/${STRING_ARRAY_DATA}
-         --output_pos_list=${CMAKE_CURRENT_BINARY_DIR}/${POS_LIST_DATA}
 )
-
-mozc_python_gen_file(build_tools/embed_file.py
-    OUTPUTS ${POS_LIST_INC}
-    INPUTS ${CMAKE_CURRENT_BINARY_DIR}/${POS_LIST_DATA}
-    ARGS --input=${CMAKE_CURRENT_BINARY_DIR}/${POS_LIST_DATA}
-         --name=kPosArray
-         --output=${CMAKE_CURRENT_BINARY_DIR}/${POS_LIST_INC}
-)
-
-add_custom_target(dataset-oss-pos_list
-    DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/${POS_LIST_INC}
-)
-set_target_properties(dataset-oss-pos_list PROPERTIES EXCLUDE_FROM_ALL TRUE)
 
 mozc_python_gen_file(dictionary/gen_pos_matcher_code.py
     OUTPUTS ${POS_MATCHER_DATA}
@@ -99,7 +82,6 @@ mozc_binary_gen_file(mozc::rewriter::gen_collocation_data_main
     INPUTS ${COLLOCATION_FILE}
     ARGS --collocation_data=${COLLOCATION_FILE}
          --output=${CMAKE_CURRENT_BINARY_DIR}/${COLLOCATION_DATA}
-         --binary_mode
 )
 
 set(COLLOCATION_SUPPRESSION_FILE ${MOZC_SOURCE_DIR}/data/dictionary_oss/collocation_suppression.txt)
@@ -109,7 +91,6 @@ mozc_binary_gen_file(mozc::rewriter::gen_collocation_suppression_data_main
     INPUTS ${COLLOCATION_SUPPRESSION_FILE}
     ARGS --suppression_data=${COLLOCATION_SUPPRESSION_FILE}
          --output=${CMAKE_CURRENT_BINARY_DIR}/${COLLOCATION_SUPPRESSION_DATA}
-         --binary_mode
 )
 
 set(CONNECTION_DATA connection.data)
@@ -152,7 +133,6 @@ mozc_binary_gen_file(mozc::prediction::gen_suggestion_filter_main
     OUTPUTS ${SUGGESTION_FILTER_DATA}
     INPUTS ${SUGGESTION_FILTER_FILE}
     ARGS "--input=${SUGGESTION_FILTER_FILE}"
-        --header=false
         --safe_list_files=""
         --output=${CMAKE_CURRENT_BINARY_DIR}/${SUGGESTION_FILTER_DATA}
 )
@@ -209,7 +189,6 @@ mozc_python_gen_file(rewriter/gen_counter_suffix_array.py
          ${DICTIONARY_FILES}
 )
 
-set(SUFFIX_FILE data/dictionary_oss/suffix.txt)
 set(SUFFIX_KEY_DATA suffix_key.data)
 set(SUFFIX_VALUE_DATA suffix_value.data)
 set(SUFFIX_TOKEN_DATA suffix_token.data)
@@ -217,12 +196,9 @@ mozc_python_gen_file(dictionary/gen_suffix_data.py
     OUTPUTS ${SUFFIX_KEY_DATA}
             ${SUFFIX_VALUE_DATA}
             ${SUFFIX_TOKEN_DATA}
-    INPUTS ${SUFFIX_FILE}
-    ARGS --input=${SUFFIX_FILE}
-         --output_key_array=${CMAKE_CURRENT_BINARY_DIR}/${SUFFIX_KEY_DATA}
+    ARGS --output_key_array=${CMAKE_CURRENT_BINARY_DIR}/${SUFFIX_KEY_DATA}
          --output_value_array=${CMAKE_CURRENT_BINARY_DIR}/${SUFFIX_VALUE_DATA}
          --output_token_array=${CMAKE_CURRENT_BINARY_DIR}/${SUFFIX_TOKEN_DATA}
-         ${SUFFIX_FILE}
 )
 
 set(READING_CORRECITON_VALUE_DATA reading_correction_value.data)

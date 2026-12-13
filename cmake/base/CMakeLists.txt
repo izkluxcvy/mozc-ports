@@ -1,7 +1,7 @@
 mozc_library(file_stream.cc DEPENDS absl::status absl::log)
 mozc_library(file/recursive.cc DEPENDS absl::log mozc::base::file_util)
 mozc_library(file/temp_dir.cc DEPENDS absl::log absl::statusor mozc::base::file_util mozc::base::file::recursive mozc::base::environ)
-mozc_library(container/serialized_string_array.cc DEPENDS absl::log mozc::base::file_util)
+mozc_library(container/serialized_string_array.cc DEPENDS absl::log mozc::base::file_util absl::algorithm_container)
 
 set(COMPOSITION_TABLES
     "12keys-halfwidthascii.tsv"
@@ -72,7 +72,7 @@ mozc_library(clock.cc DEPENDS absl::time)
 mozc_library(cpu_stats.cc DEPENDS absl::log)
 mozc_library(hash.cc DEPENDS absl::log absl::check)
 mozc_library(number_util.cc DEPENDS absl::strings absl::str_format absl::log mozc::base::util)
-mozc_library(process.cc DEPENDS absl::log mozc::base::vlog mozc::base::system_util)
+mozc_library(process.cc DEPENDS absl::log mozc::base::vlog mozc::base::system_util mozc::base::const)
 mozc_library(stopwatch.cc DEPENDS mozc::base::clock)
 mozc_library(text_normalizer.cc DEPENDS mozc::base::util)
 mozc_library(encryptor.cc DEPENDS
@@ -125,7 +125,6 @@ mozc_library(util.cc
 )
 mozc_library(random.cc DEPENDS absl::random_random mozc::base::util)
 mozc_library(multifile.cc DEPENDS absl::log mozc::base::file_stream)
-mozc_library(codegen_bytearray_stream.cc DEPENDS absl::str_format)
 mozc_library(protobuf_util.cc DEPENDS
     protobuf::libprotobuf
     absl::function_ref
@@ -133,3 +132,9 @@ mozc_library(protobuf_util.cc DEPENDS
 )
 mozc_library(const.h)
 mozc_library(coordinates.h)
+mozc_library(date_util.cc DEPENDS
+    absl::strings
+    absl::time
+    mozc::base::clock)
+mozc_library(strings/strip.cc DEPENDS
+    absl::string_view)

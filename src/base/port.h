@@ -175,6 +175,8 @@ constexpr bool IsChromeos() {
 // The build target is OpenBSD.
 constexpr bool IsOpenbsd() {
   return internal::kTargetPlatform == internal::PlatformType::kOpenbsd;
+}
+
 // The build target is a client application. In non-application builds,
 // IsLinuxBase() is true while specific platform predicates such as IsLinux()
 // are false.

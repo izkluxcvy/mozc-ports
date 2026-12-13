@@ -55,6 +55,6 @@ target_link_libraries(config_dialog
     mozc::session::keymap
     mozc::gui::base
     mozc::client::client
-    mozc::config::stats_config_util
+    mozc::gui::base::stats_config_util
     combobox_delegate
 )

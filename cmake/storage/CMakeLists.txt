@@ -8,7 +8,10 @@ mozc_library(louds/louds.cc
     louds/bit_stream.cc
     louds/bit_vector_based_array_builder.cc
     DEPENDS
-        absl::check)
+        absl::check
+        absl::string_view
+        absl::span
+        absl::algorithm_container)
 mozc_library(existence_filter.cc DEPENDS
     absl::log
     absl::statusor

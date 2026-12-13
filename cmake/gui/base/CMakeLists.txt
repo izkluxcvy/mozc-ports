@@ -15,3 +15,4 @@ target_link_libraries(gui-base
     mozc::base::file_stream
     mozc::base::process_mutex
 )
+mozc_library(stats_config_util.cc)

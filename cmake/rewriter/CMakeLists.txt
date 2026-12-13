@@ -59,7 +59,11 @@ mozc_library(rewriter.cc
     mozc::dictionary::single_kanji_dictionary
     mozc::rewriter::calculator::calculator
     mozc::converter::segments
-    mozc::engine::modules)
+    mozc::engine::modules
+    mozc::base::strings
+    absl::algorithm_container
+    mozc::base::date_util
+    absl::btree)
 mozc_library(dictionary_generator.cc
     DEPENDS 
         absl::log
@@ -105,12 +109,12 @@ mozc_executable(gen_single_kanji_noun_prefix_data.cc DEPENDS
 mozc_library(gen_existence_data.cc DEPENDS 
     mozc::storage::existence_filter
     mozc::base::hash
-    mozc::base::codegen_bytearray_stream
 )
 mozc_executable(gen_collocation_data_main.cc DEPENDS
     mozc::base::init_mozc
     mozc::base::file_stream
     mozc::rewriter::gen_existence_data
+    absl::check
 )
 mozc_executable(gen_collocation_suppression_data_main.cc DEPENDS
     mozc::base::init_mozc

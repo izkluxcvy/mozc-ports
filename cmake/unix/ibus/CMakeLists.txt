@@ -84,8 +84,6 @@ mozc_library(message_translator.cc
     SOURCES
     path_util.cc
     DEPENDS
-    mozc::base::util
-    absl::check
     absl::strings
 )
 target_compile_definitions(unix-ibus-message_translator PRIVATE
@@ -132,6 +130,7 @@ mozc_library(mozc_engine.cc
     absl::strings
     absl::str_format
     absl::time
+    mozc::base::strings
 )
 
 add_executable(ibus_mozc

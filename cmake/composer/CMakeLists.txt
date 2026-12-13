@@ -19,4 +19,6 @@ mozc_library(composer.cc
                 mozc::base::clock
                 mozc::config::config_handler
                 mozc::config::character_form_manager
+                absl::function_ref
+                absl::algorithm_container
                 )

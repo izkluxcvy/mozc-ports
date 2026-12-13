@@ -352,7 +352,7 @@ DictionaryTool::DictionaryTool(QWidget* parent)
   }
 
   // main window
-  if constexpr (!port::IsLinuxBase()) {
+  if constexpr (!port::IsLinuxBase() && !port::IsOpenbsd()) {
     // For some reason setCentralWidget crashes the dictionary_tool on Linux
     // TODO(taku): investigate the cause of the crashes
     setCentralWidget(splitter_);

@@ -380,7 +380,7 @@ bool Process::LaunchErrorMessageDialog(absl::string_view error_type) {
   }
 #endif  // __APPLE__
 
-  if constexpr (port::IsWindows() || port::IsLinux()) {
+  if constexpr (port::IsWindows() || port::IsLinux() || port::IsOpenbsd()) {
     const std::string arg =
         absl::StrCat("--mode=error_message_dialog --error_type=", error_type);
     size_t pid = 0;

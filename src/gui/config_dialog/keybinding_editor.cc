@@ -349,7 +349,7 @@ KeyBindingFilter::KeyState KeyBindingFilter::AddKey(const QKeyEvent &key_event,
   }
 #endif  // _WIN32
 
-  if constexpr (port::IsLinuxBase()) {
+  if constexpr (port::IsLinuxBase() || port::IsOpenbsd()) {
     // The XKB defines three types of logical key code: "xkb::Hiragana",
     // "xkb::Katakana" and "xkb::Hiragana_Katakana".
     // On most of Linux distributions, any key event against physical
@@ -448,7 +448,7 @@ bool KeyBindingFilter::eventFilter(QObject *obj, QEvent *event) {
 KeyBindingEditor::KeyBindingEditor(QWidget *parent, QWidget *trigger_parent)
     : QDialog(parent), trigger_parent_(trigger_parent) {
   setupUi(this);
-  if constexpr (port::IsLinuxBase()) {
+  if constexpr (port::IsLinuxBase() || port::IsOpenbsd()) {
     // Workaround for the issue https://github.com/google/mozc/issues/9
     // Seems that even after clicking the button for the keybinding dialog,
     // the edit is not raised. This might be a bug of setFocusProxy.

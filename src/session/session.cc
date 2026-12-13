@@ -239,16 +239,10 @@ std::unique_ptr<ImeContext> Session::CreateContext(
   // TODO(team): Remove #if based behavior change for cascading window.
   // Tests for session layer (session_handler_scenario_test, etc) can be
   // unstable.
-<<<<<<< HEAD
-#if (defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE) || defined(__linux__) || \
-    defined(__wasm__) || defined(__OpenBSD__)
-  context->mutable_converter()->set_use_cascading_window(false);
-#endif  // TARGET_OS_IPHONE || __linux__ || __wasm__ || __OpenBSD__
-=======
-  if constexpr (port::IsIos() || port::IsLinuxBase() || port::IsWasm()) {
+  if constexpr (port::IsIos() || port::IsLinuxBase() || port::IsWasm() ||
+                port::IsOpenbsd()) {
     context->mutable_converter()->set_use_cascading_window(false);
   }
->>>>>>> upstream/master
 
   return context;
 }
@@ -1017,18 +1011,8 @@ void Session::UpdatePreferences(commands::Command* command) {
         config.selection_shortcut());
   }
 
-<<<<<<< HEAD
-#if (defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE) || defined(__linux__) || \
-    defined(__wasm__) || defined(__OpenBSD__)
-  context_->mutable_converter()->set_use_cascading_window(false);
-#else   // TARGET_OS_IPHONE || __linux__ || __wasm__ || __OpenBSD__
-  if (config.has_use_cascading_window()) {
-    context_->mutable_converter()->set_use_cascading_window(
-        config.use_cascading_window());
-  }
-#endif  // TARGET_OS_IPHONE || __linux__ || __wasm__ || __OpenBSD__
-=======
-  if constexpr (port::IsIos() || port::IsLinuxBase() || port::IsWasm()) {
+  if constexpr (port::IsIos() || port::IsLinuxBase() || port::IsWasm() ||
+                port::IsOpenbsd()) {
     context_->mutable_converter()->set_use_cascading_window(false);
   } else {
     if (config.has_use_cascading_window()) {
@@ -1036,7 +1020,6 @@ void Session::UpdatePreferences(commands::Command* command) {
           config.use_cascading_window());
     }
   }
->>>>>>> upstream/master
 }
 
 bool Session::IMEOn(commands::Command* command) {

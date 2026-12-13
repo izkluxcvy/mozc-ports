@@ -1,7 +1,9 @@
 add_subdirectory(oss)
 mozc_library(pos_list_provider.cc
-             DEPENDS absl::log absl::check mozc::base::container::serialized_string_array)
-add_dependencies(data_manager-pos_list_provider dataset-oss-pos_list)
+             DEPENDS absl::check
+    mozc::protocol::protocol
+    absl::string_view)
+add_dependencies(data_manager-pos_list_provider pos_cost_map)
 target_include_directories(data_manager-pos_list_provider PRIVATE ${PROJECT_BINARY_DIR})
 mozc_library(dataset.proto)
 mozc_library(dataset_writer.cc DEPENDS
@@ -15,6 +17,7 @@ mozc_library(serialized_dictionary.cc DEPENDS
     mozc::base::file_util
     mozc::base::container::serialized_string_array
     mozc::base::number_util
+    absl::algorithm_container
 )
 mozc_library(dataset_reader.cc DEPENDS
     mozc::data_manager::dataset_pb

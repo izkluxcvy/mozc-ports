@@ -1,4 +1,4 @@
-mozc_library(key_info_util.cc DEPENDS mozc::protocol::protocol mozc::composer::composer mozc::session::keymap)
+mozc_library(key_info_util.cc DEPENDS mozc::protocol::protocol mozc::composer::composer mozc::session::keymap absl::algorithm_container)
 mozc_library(keymap.cc DEPENDS mozc::protocol::protocol mozc::composer::composer)
 mozc_library(session_watch_dog.cc DEPENDS
     absl::log
@@ -18,7 +18,8 @@ mozc_library(session.cc
         mozc::transliteration::transliteration
         mozc::session::keymap
         mozc::engine::candidate_list
-        mozc::engine::engine_output)
+        mozc::engine::engine_output
+        mozc::base::strings)
 mozc_library(session_handler.cc DEPENDS
     absl::raw_hash_set
     absl::random_random
@@ -31,7 +32,9 @@ mozc_library(session_handler.cc DEPENDS
     mozc::session::keymap
     mozc::session::session
     mozc::session::session_watch_dog
-    mozc::base::stopwatch )
+    mozc::base::stopwatch
+    absl::flat_hash_set
+    absl::span )
 mozc_library(session_server.cc DEPENDS
     mozc::data_manager::oss::oss_data_manager
     mozc::session::session_handler
